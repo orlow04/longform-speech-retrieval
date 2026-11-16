@@ -132,11 +132,13 @@ comparison in point 1 is the controlled one).
 
 ### Pilot: does CLASP degrade with document duration? (Notion card "Validar")
 
+Done on 2026-11-14. Every metric of the pilot, in one place: [PILOT.md](PILOT.md).
+
 `scripts/run_duration_pilot.py`, `configs/duration_pilot.yaml`. Spoken-SQuAD
 sentence clips joined in article order into documents of ~30 s, ~1 min, ~5 min
 (`lsr.longaudio.grouping`, sentences never split), plus the original paragraphs
-(CLASP's training unit); ~30 min and SPIRAL were added on 2026-11-11 (end of
-this section). A text question retrieves the document holding its
+(CLASP's training unit); ~30 min and SPIRAL were added later (end of this
+section). A text question retrieves the document holding its
 answer sentence from all documents of that duration. CLASP is reproduced in
 `lsr.backends.clasp` (parity with CLASP's code: cosine 1.000000 on HuBERT,
 image and fused outputs; `scripts/check_clasp_parity.py`). Controls: the same
@@ -224,17 +226,18 @@ duration effects to show through it. Duration effects need either an audio
 encoder that clears the topic floor, or the within-article pool (CLSR-style,
 as in §2) where CLASP's topical weakness is held fixed.
 
-**Added 2026-11-11, to run on the 4090 (`scripts/run_pilot_4090.sh`): the
-30 min condition and SPIRAL**, the two things the card names that the runs
-above lack.
+**30 min and SPIRAL (2026-11-14, 4090, official checkpoint, parity OK on
+both datasets; `results/pilot_4090_20261114-100915.tar.gz`).** The two things
+the card names that the runs above lacked.
+
+Design:
 
 - *Spoken-SQuAD at ~30 min* (`durations: [paragraph, 30, 60, 300, 1800]`).
   Articles have a median of 43 min of audio, so a 30 min document is half an
-  article or all of it, and there are only one or two per article (5 documents
-  on the 3-article build, 909–2,633 s). The task becomes "find the article".
-  The fixed pool shrinks to that document count, so every condition's
-  fixed-pool number is recomputed at the smaller pool. The table at pool 423
-  above stays the reference for the four shorter conditions.
+  article or all of it: 73 documents (909–2,695 s, median 1,798 s) for 48
+  articles. The task becomes "find the article". The fixed pool is 73 for
+  every condition (chance 0.014). The table at pool 423 above stays the
+  reference for the four shorter conditions.
 - *SPIRAL* (`configs/spiral_pilot.yaml`, `lsr.tasks.spiral`,
   `scripts/download_spiral.py`; Lin et al., SpeechPrune, ICME 2025). 1,012
   synthetic recordings (GPT-4o scripts, StyleTTS2 voices; 350 lectures, 338
@@ -242,34 +245,99 @@ above lack.
   each with one question about one "key sentence" inside it. The passage is
   the whole recording. Recordings are shuffled (seed 0) and joined into 25
   sessions of ~1 h, then cut at recording boundaries: 1,012 documents of one
-  recording, 304 of ~5 min (median 283 s), 49 of ~30 min (median 1,818 s).
-  Fixed pool 49. Two differences from Spoken-SQuAD, both wanted: a document is
-  topically mixed (neighbouring recordings are unrelated), so there is no
-  same-article localisation problem and averaging has to dilute the gold
-  passage with unrelated speech; and the 30 min condition keeps 49 documents
-  instead of collapsing to one per article.
+  recording, 304 of ~5 min (3.3 recordings each), 49 of ~30 min (20.7 each).
+  Fixed pool 49 (chance 0.020). Unlike a Spoken-SQuAD document, a SPIRAL
+  document is topically mixed: neighbouring recordings are unrelated.
 - *Two queries on SPIRAL*: the question, and the key sentence itself (a
   transcript sentence of the gold recording, i.e. the audio-to-transcript
   matching CLASP was trained on, and the query CLASP's own SPIRAL evaluation
-  uses). If CLASP clears the floor with the key sentence, the duration effect
-  can show through it. If not, the floor is not about question style.
+  uses).
 - The annotations give the key sentence's index, not its time, so gold is the
-  whole source recording. Parity with CLASP's code holds on 24 kHz SPIRAL audio
-  too (cosine 1.000000, Mac).
-- Smoke run on 40 recordings (Mac, `runs/20261111-210210_*`, numbers not
-  meaningful at this size): the pipeline runs end to end for both queries.
-  CLASP full-pool Hits@1 at one recording per document was 0.10 for the
-  question and 0.05 for the key sentence among 40 documents (chance 0.025),
-  against 0.85 and 0.88 for mean-pooled LaBSE: the floor may well persist.
+  whole source recording.
 
-Each run now also writes `runs/<stamp>_duration_pilot_gold.json` (the gold
-document of every query in every condition), so within-recording pools can be
-scored afterwards from the saved embeddings.
+Spoken-SQuAD, fixed-pool (73) Hits@1, 5,342 questions, `runs/20261114-100929_*`:
 
-Next, after these two runs: within-article pool results alongside the global
-pool; max-sim over chunks as the second pooling arm (per-chunk features are
-cached on the box); a native long-audio control (CORAAL cut to the same
-durations).
+| Duration | CLASP mean | LaBSE text mean | BM25 text | CLASP pairwise cos | CLASP eff. rank @73 | CLASP: top-1 in gold article | LaBSE-mean: top-1 in gold article |
+|---|---|---|---|---|---|---|---|
+| paragraph | 0.226 [0.216, 0.235] | 0.819 | 0.937 | 0.892 | 53.6 | 0.21 | 0.81 |
+| 30 s | 0.223 [0.214, 0.232] | 0.832 | 0.923 | 0.863 | 55.5 | 0.19 | 0.82 |
+| 1 min | 0.211 [0.202, 0.219] | 0.782 | 0.923 | 0.900 | 53.4 | 0.22 | 0.79 |
+| 5 min | 0.231 [0.223, 0.241] | 0.666 | 0.903 | 0.954 | 47.8 | 0.28 | 0.76 |
+| 30 min | 0.229 [0.218, 0.241] | 0.596 | 0.859 | 0.968 | 41.8 | 0.31 | 0.72 |
+
+SPIRAL, fixed-pool (49) Hits@1, 1,012 questions, `runs/20261114-101039_*`:
+
+| Duration | CLASP, question | CLASP, key sentence | LaBSE mean, question | LaBSE mean, key sentence | BM25, question | BM25, key sentence |
+|---|---|---|---|---|---|---|
+| one recording (87 s) | 0.098 [0.085, 0.113] | 0.111 [0.097, 0.126] | 0.686 | 0.858 | 0.956 | 1.000 |
+| 5 min | 0.057 [0.047, 0.069] | 0.057 [0.046, 0.069] | 0.290 | 0.398 | 0.917 | 0.998 |
+| 30 min | 0.030 [0.020, 0.041] | 0.038 [0.027, 0.049] | 0.093 | 0.115 | 0.719 | 0.965 |
+
+SPIRAL latent space (document embeddings at unit norm; the factor is relative
+to one recording; the last column is what averaging n independent vectors
+would give):
+
+| Duration | CLASP pairwise cos | CLASP distance to centroid | CLASP eff. rank @49 | LaBSE pairwise cos | LaBSE distance to centroid | LaBSE eff. rank @49 | 1/√n |
+|---|---|---|---|---|---|---|---|
+| one recording | 0.939 | 0.242 | 38.5 | 0.630 | 0.601 | 42.6 | 1 |
+| 5 min | 0.983 | 0.127 (×0.53) | 38.6 | 0.861 | 0.367 (×0.61) | 43.1 | 0.55 |
+| 30 min | 0.998 | 0.048 (×0.20) | 38.6 | 0.976 | 0.153 (×0.25) | 43.6 | 0.22 |
+
+Readings:
+
+1. **H2.1 stands.** On SPIRAL, Hits@1 falls with duration for every arm,
+   CLASP included: 0.098 → 0.057 → 0.030 for the question, and at 30 min the
+   interval reaches chance (0.020). Mean-pooled LaBSE loses 86% (0.69 →
+   0.09). BM25 loses 25% on the question and 3% on the key sentence.
+2. **It is the pooling rule again, and topical mixing makes it far worse.**
+   The same rule on gold text falls as far as on audio. A 30 min document
+   that is one article keeps 0.60 for mean-pooled text (Spoken-SQuAD, pool
+   73); one made of 21 unrelated recordings keeps 0.09 (SPIRAL, pool 49). An
+   article still averages to its topic. Unrelated passages average to the
+   corpus centroid.
+3. **Latent space: the documents contract toward the centroid at about 1/√n;
+   they do not lose dimensions.** On SPIRAL the distance to the centroid
+   shrinks by ×0.53 and ×0.20 for CLASP (×0.61 and ×0.25 for LaBSE), against
+   0.55 and 0.22 for independent vectors, while the effective rank at equal n
+   does not move (38.5 → 38.6). At 30 min the 49 CLASP documents have a mean
+   pairwise cosine of 0.998. On Spoken-SQuAD the contraction is much slower
+   (CLASP ×0.58 at 5 min and ×0.48 at 30 min relative to 30 s, against 0.32
+   and 0.13 for independent vectors): chunks of one article share a
+   component that does not average out. There the effective rank falls
+   instead (55.5 → 41.8 of 73), as documents of an article cluster.
+4. **CLASP's floor is not about question style.** With the key sentence as
+   the query CLASP gets 0.111 at one recording against 0.098 for the question
+   (LaBSE-mean: 0.858 against 0.686). Its query-gold cosine for the key
+   sentence is −0.01, below the best negative (0.04). By recording type at
+   one recording (question): lectures 0.18, conversations 0.06, meetings 0.05
+   (LaBSE-mean 0.83 / 0.66 / 0.56), so single-voice audio suits CLASP better.
+   Caveat: one recording is already a mean over ~5 chunks and ~18
+   sentences, of which the key sentence is one.
+5. **Spoken-SQuAD at 30 min: CLASP is flat again** (0.21–0.23 over five
+   durations at pool 73), the same floor as before. Its top-1 lands in the
+   gold article more often as documents grow (0.19 → 0.31), while mean-pooled
+   LaBSE loses the article (0.82 → 0.72). Within the gold article only
+   (pool = its documents, so not comparable across durations): CLASP 0.12 /
+   0.07 / 0.10 / 0.26 / 0.74 against chance 0.02 / 0.01 / 0.02 / 0.12 /
+   0.70; LaBSE-mean 0.53 / 0.47 / 0.46 / 0.50 / 0.83.
+
+Outcome of the pilot: with simple concatenation and mean pooling, retrieval
+falls with duration, so the paper's direction holds. The evidence is the
+SPIRAL curves and the text arms. The released CLASP is too weak at
+text → audio retrieval to carry the argument in audio alone (never above 0.23
+at pool 73 or 0.11 at pool 49), so the audio curve has little headroom. Two
+things for the benchmark design follow: topical coherence of the long
+document is an axis of its own (same-article vs mixed), and the audio side
+needs an encoder that clears the floor.
+
+Each run also writes `runs/<stamp>_duration_pilot_gold.json` (the gold
+document of every query in every condition), which is what the article split
+and the within-article numbers above were computed from.
+
+Next: max-sim over chunks as the second pooling arm (per-chunk features are
+cached on the box for both datasets); a stronger audio encoder on the same
+conditions (stage 2 baselines); a fixed-size within-article pool; a native
+long-audio control (CORAAL cut to the same durations).
 
 ## 3. Degradations
 

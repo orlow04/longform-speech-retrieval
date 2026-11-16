@@ -16,6 +16,7 @@ is not a reproduction of a single paper — papers enter as backends and tasks.
 | [docs/PAPERS.md](docs/PAPERS.md) | CLSR and ParaSpeechRAG, with the exact numbers to reproduce |
 | [docs/PLAN.md](docs/PLAN.md) | **the current plan**: MSEB, long-form audio retrieval vs. ASR, degradations |
 | [docs/PLAN_CLSR.md](docs/PLAN_CLSR.md) | reproducing CLSR as a reference system |
+| [docs/PILOT.md](docs/PILOT.md) | results of the duration pilot: every metric, Spoken-SQuAD and SPIRAL |
 
 Read LANDSCAPE.md before touching anything in a neighbouring repository: three
 of them are frozen, and it records why.
