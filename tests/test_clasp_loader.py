@@ -6,7 +6,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from lsr.backends.clasp import _fusion_class, load_fusion  # noqa: E402
+from lsr.backends.clasp import SR, _fusion_class, chunks_of, end_window, load_fusion  # noqa: E402
 
 
 def _model():
@@ -42,3 +42,15 @@ def test_loads_a_state_dict(tmp_path):
     loaded = load_fusion(tmp_path / "sd.pt", "cpu")
     assert loaded.mode == "joint"
     np.testing.assert_allclose(_out(loaded), _out(model), atol=1e-6)
+
+
+def test_end_window_replaces_only_a_partial_last_chunk():
+    chunk = 20 * SR
+    y = np.arange(50 * SR, dtype=np.float32)                 # 20 s + 20 s + a 10 s partial
+    assert [len(c) for c in chunks_of(y, chunk)] == [chunk, chunk, 10 * SR]
+    w = end_window(y, chunk)
+    np.testing.assert_array_equal(w, y[-chunk:])             # full length, ends with the audio
+    assert w[0] == 30 * SR                                   # overlaps the second chunk by 10 s
+    assert end_window(y[:40 * SR], chunk) is None            # whole chunks only
+    assert end_window(y[:15 * SR], chunk) is None            # one chunk
+

@@ -88,3 +88,34 @@ def score_dense(query_emb: np.ndarray, document_emb: np.ndarray) -> np.ndarray:
             f"dimension mismatch: queries {query_emb.shape[1]}, documents {document_emb.shape[1]}"
         )
     return query_emb @ document_emb.T
+
+
+def score_maxsim(query_emb: np.ndarray, vector_emb: np.ndarray, offsets: np.ndarray,
+                 block: int = 1024) -> np.ndarray:
+    """``[Nq, Nd]`` max-sim: each document scores the cosine of its best vector.
+
+    Document ``j`` owns rows ``offsets[j]:offsets[j + 1]`` of ``vector_emb``;
+    every row is L2-normalised, as in ``score_dense``. With one vector per
+    query this is ColBERT's MaxSim, and CLASP's ``max_sim_similarity_matrix``.
+    Queries go in blocks, so the transient ``[block, n_vectors]`` product stays
+    small however many vectors the documents hold.
+    """
+    query_emb = np.asarray(query_emb)
+    vector_emb = np.asarray(vector_emb)
+    offsets = np.asarray(offsets, dtype=np.int64)
+    if query_emb.ndim != 2 or vector_emb.ndim != 2:
+        raise ValueError("embeddings must be 2-D")
+    if query_emb.shape[1] != vector_emb.shape[1]:
+        raise ValueError(
+            f"dimension mismatch: queries {query_emb.shape[1]}, vectors {vector_emb.shape[1]}"
+        )
+    if (offsets.ndim != 1 or len(offsets) < 2 or offsets[0] != 0
+            or offsets[-1] != len(vector_emb) or np.any(np.diff(offsets) < 1)):
+        raise ValueError("offsets must rise strictly from 0 to the number of vectors "
+                         "(every document needs at least one vector)")
+    out = np.empty((len(query_emb), len(offsets) - 1),
+                   dtype=np.result_type(query_emb, vector_emb))
+    for a in range(0, len(query_emb), block):
+        out[a:a + block] = np.maximum.reduceat(query_emb[a:a + block] @ vector_emb.T,
+                                               offsets[:-1], axis=1)
+    return out

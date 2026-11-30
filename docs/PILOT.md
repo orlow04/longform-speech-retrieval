@@ -15,7 +15,7 @@ SPIRAL or grouped Spoken-SQuAD.
 | Card item | Done | Result |
 |---|---|---|
 | CLASP + mean pooling at 30 s, 5 min, 30 min, simple concatenation | yes, on both datasets | see below |
-| Does R@k fall with duration? | yes | **H2.1 stands.** On SPIRAL every arm falls, CLASP included, to chance at 30 min. On Spoken-SQuAD the mean-pooled text arm falls and CLASP stays flat at a low floor. |
+| Does R@k fall with duration? | yes | **H2.1 stands.** On SPIRAL every arm falls with duration, CLASP included; with the question as query CLASP reaches chance at 30 min (0.030, interval 0.020–0.041). On Spoken-SQuAD the mean-pooled text arm falls and CLASP stays flat at a low floor. |
 | Latent-space behaviour | yes | Mean-pooled documents contract toward the corpus centroid, at about 1/√n when the joined passages are unrelated. They do not lose dimensions. |
 | SPIRAL or grouped Spoken-SQuAD | both | The fall is far steeper on SPIRAL, whose long documents mix unrelated topics. |
 

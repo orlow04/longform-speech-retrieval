@@ -19,7 +19,7 @@ durations: [unit, 300, 1800]   # unit = one SPIRAL recording on its own
 # the gold recording: the audio-to-transcript matching CLASP was trained on).
 queries: [text, key_sentence]
 pool_size: null       # null = the smallest condition's document count
-arms: [clasp_mean, labse_text_mean, bm25_text]
+arms: [clasp_mean, labse_text_mean, bm25_text, clasp_max, clasp_max_padded, labse_text_max]
 cache: cache
 
 builds:

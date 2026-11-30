@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from lsr.eval import bootstrap_ci, compute_metrics, ranks_from_scores
-from lsr.retrievers.base import score_dense
+from lsr.retrievers.base import score_dense, score_maxsim
 from lsr.store import current_manifest, read_embeddings, write_embeddings
 from lsr.tasks import Document, Query, check_task
 
@@ -177,6 +177,23 @@ def test_check_task_reports_every_problem_at_once():
 
 
 # --- scoring and the cached-embedding boundary --------------------------------
+
+
+def test_score_maxsim_is_the_best_vector_per_document():
+    rng = np.random.default_rng(0)
+    q = rng.normal(size=(7, 5))
+    q /= np.linalg.norm(q, axis=1, keepdims=True)
+    v = rng.normal(size=(9, 5))
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    offsets = np.array([0, 1, 4, 9])                       # documents of 1, 3 and 5 vectors
+    expected = np.stack([(q @ v[a:b].T).max(axis=1) for a, b in zip(offsets[:-1], offsets[1:])],
+                        axis=1)
+    np.testing.assert_allclose(score_maxsim(q, v, offsets, block=3), expected)
+    # one vector per document is plain cosine
+    np.testing.assert_allclose(score_maxsim(q, v, np.arange(10)), score_dense(q, v))
+    for bad in ([0, 4, 4, 9], [1, 4, 9], [0, 4, 8]):        # empty document, bad ends
+        with pytest.raises(ValueError, match="offsets"):
+            score_maxsim(q, v, np.array(bad))
 
 
 def test_score_dense_is_cosine():

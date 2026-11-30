@@ -334,10 +334,52 @@ Each run also writes `runs/<stamp>_duration_pilot_gold.json` (the gold
 document of every query in every condition), which is what the article split
 and the within-article numbers above were computed from.
 
-Next: max-sim over chunks as the second pooling arm (per-chunk features are
-cached on the box for both datasets); a stronger audio encoder on the same
-conditions (stage 2 baselines); a fixed-size within-article pool; a native
-long-audio control (CORAAL cut to the same durations).
+**Max-sim arm (2026-11-30; implemented, to run on the 4090).** Three arms
+added to `scripts/run_duration_pilot.py`, alongside the mean arms, on the same
+cached features:
+
+- `clasp_max`: each 20 s chunk fused on its own; a document scores the cosine
+  of its best chunk (the definition in CLASP's `max_sim_similarity_matrix`).
+  The partial last chunk is replaced by the full 20 s window ending where the
+  document ends (`ClaspEncoder.end_chunk_features`; cached separately as
+  `clasp_endchunks_<cond>.npz`, one window per document).
+- `clasp_max_padded`: the same max-sim over CLASP's own chunking, padded short
+  last chunk included. The gap to `clasp_max` measures the artifact below.
+- `labse_text_max`: a document scores its best sentence (LaBSE), the dense
+  text control for max-sim. A key-sentence query finds its own sentence
+  verbatim, so that row is trivially near 1.0.
+
+Every run directory now also gets `per_query.json` (full-pool rank, top-ranked
+document, rank within the gold's recording), for paired comparisons between
+arms and subgroup tables.
+
+Why end-aligned: partial last chunks embed closer to every query. On the
+3-article build (30 s condition), chunks shorter than 15 s have a mean cosine
+of +0.026 to +0.036 to the questions, against +0.009 for chunks of 15–20 s
+(almost all of them full 20 s chunks).
+Under max-sim they win out of proportion: chunks shorter than 5 s are 6.4% of
+all chunks but the top-ranked chunk for 40.5% of questions (1 min condition:
+10.1% and 48.3%; SPIRAL smoke set: 6.0% and 42.5%). Dropping short tails would
+throw away audio and still leave the 5–15 s bias. ParaSpeechRAG's
+CLASP-chunked numbers (0.547 published, 0.480 reproduced, against 0.954 for
+mean pooling) used the padded chunking; this bias may explain part of that
+gap, untested.
+
+Smoke check (Mac, 3-article build, fixed pool 5, chance 0.20, 629 questions;
+too small a pool to read, the box run decides), fixed-pool Hits@1:
+
+| Duration | CLASP mean | CLASP max | CLASP max, padded | LaBSE text mean | LaBSE text max |
+|---|---|---|---|---|---|
+| paragraph | 0.501 | 0.567 | 0.473 | 0.894 | 0.907 |
+| 30 s | 0.523 | 0.543 | 0.517 | 0.890 | 0.897 |
+| 1 min | 0.459 | 0.531 | 0.444 | 0.865 | 0.897 |
+| 5 min | 0.451 | 0.452 | 0.466 | 0.777 | 0.854 |
+| 30 min | 0.350 | 0.339 | 0.420 | 0.755 | 0.817 |
+
+Next: the max-sim run on both datasets; a stronger audio encoder on the same
+conditions (stage 2 baselines), screened first at the shortest duration; a
+fixed-size within-article pool; a native long-audio control (CORAAL cut to
+the same durations).
 
 ## 3. Degradations
 

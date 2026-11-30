@@ -10,7 +10,8 @@
 # data (Spoken-SQuAD from the box's own dev audio; SPIRAL downloaded, 3.5 GB),
 # build, pilot with CLASP's released checkpoint -> results/pilot_4090_<stamp>.tar.gz
 # to send back. Re-running is safe: downloads, builds and per-chunk features are
-# cached, so only new durations are extracted.
+# cached, so only what is new is extracted (new durations; for the max-sim arm,
+# one end-aligned 20 s window per document, once).
 set -euo pipefail
 # Output goes through tee, i.e. a pipe: unbuffered Python, or nothing shows until exit.
 export PYTHONUNBUFFERED=1

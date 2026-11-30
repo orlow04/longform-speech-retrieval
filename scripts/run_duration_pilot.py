@@ -31,6 +31,18 @@ i.e. the audio-to-its-own-transcript matching CLASP was trained on). Arms:
                      transcript has them, else the unit's text). Separates "longer documents are
                      harder" from "the audio encoder degrades with length"
     bm25_text        BM25 on the document's gold text
+    clasp_max        the same CLASP chunks, not averaged: each 20 s chunk fused
+                     on its own, and a document scores the cosine of its best
+                     chunk (max-sim, as CLASP's ``max_sim_similarity_matrix``).
+                     The partial last chunk is replaced by the full 20 s window
+                     ending where the document ends: CLASP's padded short
+                     chunks embed closer to every query and win out of
+                     proportion. One arm per checkpoint
+    clasp_max_padded the same max-sim over CLASP's own chunking, padded last
+                     chunk included; the gap to clasp_max measures that artifact
+    labse_text_max   the text control for max-sim: a document scores its best
+                     sentence (LaBSE). Finer-grained than a 20 s chunk, and a
+                     key-sentence query finds its own sentence verbatim
 
 Two confounds are controlled by construction:
 
@@ -41,7 +53,12 @@ Two confounds are controlled by construction:
   ``pool_size`` (gold + random negatives, exact expectation;
   ``lsr.eval.sampled_pool_values``).
 
-Latent-space statistics (``lsr.eval.geometry``) are reported per condition.
+Latent-space statistics (``lsr.eval.geometry``) are reported per condition;
+the document-level ones are undefined for the max-sim arms, which keep many
+vectors per document. Every run directory also gets ``per_query.json``: each
+query's full-pool rank, top-ranked document and rank among the documents of
+its gold recording (paired comparisons between arms, subgroup breakdowns, the
+within-recording pool).
 """
 
 from __future__ import annotations
@@ -65,6 +82,7 @@ from lsr.eval import (
 )
 from lsr.eval.geometry import embedding_stats, score_stats
 from lsr.longaudio.grouping import Group, group_containing, group_units
+from lsr.retrievers import score_maxsim
 from lsr.retrievers.bm25 import bm25_scores
 from lsr.store import current_manifest, write_embeddings, write_run
 from lsr.tasks.longform import read_jsonl
@@ -96,31 +114,55 @@ def make_groups(cond, recordings, units) -> dict[str, list[Group]]:
     return out
 
 
-def chunk_features(enc, build_dir, recordings, groups_by_cond, cache: Path):
-    """{cond: [ChunkFeatures per group]} with a per-condition cache on disk."""
+def chunk_features(enc, build_dir, recordings, groups_by_cond, cache: Path, end: bool = False):
+    """Per-chunk CLASP features, cached on disk per condition.
+
+    Returns ``({cond: [ChunkFeatures per group]}, {cond: {group index: ChunkFeatures}})``.
+    The second is filled only with ``end``: for every group whose last chunk is
+    partial, the full window ending where the group ends
+    (``ClaspEncoder.end_chunk_features``), in its own cache file, so caches made
+    before it existed stay valid.
+    """
     from lsr.backends.clasp import ChunkFeatures
 
-    out, todo = {}, []
+    def load(f):
+        # Read each array once: indexing an NpzFile re-reads the whole array, and a
+        # slice keeps its copy alive (per group, that was the full cache per document).
+        with np.load(f) as z:
+            return {k: z[k] for k in z.files}
+
+    out, ends, todo, todo_end = {}, {}, [], []
     for cond in groups_by_cond:
         f = cache / f"clasp_chunks_{cond}.npz"
         if f.exists():
-            # Read each array once: indexing an NpzFile re-reads the whole array, and a
-            # slice keeps its copy alive (per group, that was the full cache per document).
-            with np.load(f) as z:
-                off, hub, img = z["offsets"], z["hubert"], z["image"]
-            out[cond] = [ChunkFeatures(hub[a:b], img[a:b]) for a, b in zip(off[:-1], off[1:])]
+            z = load(f)
+            out[cond] = [ChunkFeatures(z["hubert"][a:b], z["image"][a:b])
+                         for a, b in zip(z["offsets"][:-1], z["offsets"][1:])]
         else:
             todo.append(cond)
-    if not todo:
-        return out
+        f = cache / f"clasp_endchunks_{cond}.npz"
+        if end and f.exists():
+            z = load(f)
+            ends[cond] = {int(j): ChunkFeatures(z["hubert"][k:k + 1], z["image"][k:k + 1])
+                          for k, j in enumerate(z["group"])}
+        elif end:
+            todo_end.append(cond)
+    if not todo and not todo_end:
+        return out, ends
     feats = {c: [] for c in todo}
+    new_ends = {c: {} for c in todo_end}
+    index = {c: 0 for c in set(todo) | set(todo_end)}   # running group index per condition
     t0 = time.perf_counter()
     for n, (rid, rec) in enumerate(recordings.items(), 1):
         x, rate = read_wav(build_dir / rec["audio"])
-        for c in todo:
+        for c in index:
             for g in groups_by_cond[c][rid]:
-                feats[c].append(enc.chunk_features(x[int(g.start_s * rate):int(g.end_s * rate)],
-                                                   rate))
+                piece = x[int(g.start_s * rate):int(g.end_s * rate)]
+                if c in feats:
+                    feats[c].append(enc.chunk_features(piece, rate))
+                if c in new_ends and (e := enc.end_chunk_features(piece, rate)) is not None:
+                    new_ends[c][index[c]] = e
+                index[c] += 1
         print(f"  features: recording {n}/{len(recordings)} "
               f"({time.perf_counter() - t0:.0f}s)", flush=True)
     cache.mkdir(parents=True, exist_ok=True)
@@ -130,10 +172,32 @@ def chunk_features(enc, build_dir, recordings, groups_by_cond, cache: Path):
                  hubert=np.concatenate([f.hubert for f in feats[c]]),
                  image=np.concatenate([f.image for f in feats[c]]))
         out[c] = feats[c]
+    for c in todo_end:
+        js = sorted(new_ends[c])
+        np.savez(cache / f"clasp_endchunks_{c}.npz", group=np.array(js, dtype=np.int64),
+                 hubert=np.concatenate([np.zeros((0, 1024), np.float32)]
+                                       + [new_ends[c][j].hubert for j in js]),
+                 image=np.concatenate([np.zeros((0, 1000), np.float32)]
+                                      + [new_ends[c][j].image for j in js]))
+        ends[c] = new_ends[c]
+    return out, ends
+
+
+def end_aligned(feats, ends):
+    """CLASP's chunks with each partial last chunk swapped for its end-aligned window."""
+    from lsr.backends.clasp import ChunkFeatures
+
+    out = []
+    for j, f in enumerate(feats):
+        if j in ends:
+            assert len(f.hubert) >= 2, "an end window replaces the partial chunk of a longer group"
+            f = ChunkFeatures(np.concatenate([f.hubert[:-1], ends[j].hubert]),
+                              np.concatenate([f.image[:-1], ends[j].image]))
+        out.append(f)
     return out
 
 
-def score_condition(scores, gold, qids, dids, pool_size, seed) -> dict:
+def score_condition(scores, gold, qids, dids, pool_size, seed) -> tuple[dict, np.ndarray]:
     qrels = {q: {dids[g]} for q, g in zip(qids, gold)}
     ranks = ranks_from_scores(scores, qrels, qids, dids)
     full = compute_metrics(ranks, ks=KS)
@@ -145,7 +209,7 @@ def score_condition(scores, gold, qids, dids, pool_size, seed) -> dict:
     fixed["MRR_ci95"] = mean_ci(vals["MRR"], seed=seed)
     fixed["chance_Hits@1"] = 1 / pool_size
     return {"full_pool": full, "fixed_pool": fixed, "n_documents": len(dids),
-            "pool_size": pool_size}
+            "pool_size": pool_size}, ranks
 
 
 def main() -> None:
@@ -189,8 +253,8 @@ def main() -> None:
 
     from lsr.backends.clasp import ClaspEncoder, l2n, load_fusion
 
-    # One clasp_mean arm per checkpoint; the frozen encoders are shared, so the chunk
-    # features are extracted once and only the fusion head changes.
+    # One clasp_mean / clasp_max arm per checkpoint; the frozen encoders are shared, so
+    # the chunk features are extracted once and only the fusion head changes.
     ckpts = {k: Path(v).expanduser() for k, v in cfg["checkpoints"].items()}
     for name, path in ckpts.items():
         if not path.exists():
@@ -200,14 +264,16 @@ def main() -> None:
                        chunk_s=cfg.get("chunk_s", 20.0))
     fusions = {k: load_fusion(p, enc.device) for k, p in ckpts.items()}
     arms = [a for arm in arms
-            for a in ([f"clasp_mean:{k}" for k in ckpts] if arm == "clasp_mean" else [arm])]
+            for a in ([f"{arm}:{k}" for k in ckpts]
+                      if arm in ("clasp_mean", "clasp_max", "clasp_max_padded") else [arm])]
     q_embs = {f: enc.embed_texts(t) for f, t in qtexts.items()}
-    feats = chunk_features(enc, build_dir, recordings, groups,
-                           build_dir / cfg.get("cache", "cache")) \
-        if any(a.startswith("clasp_mean") for a in arms) else {}
+    feats, ends = chunk_features(enc, build_dir, recordings, groups,
+                                 build_dir / cfg.get("cache", "cache"),
+                                 end=any(a.startswith("clasp_max:") for a in arms)) \
+        if any(a.startswith("clasp_") for a in arms) else ({}, {})
     # Per unit, its sentence embeddings: [n_sentences, 768] (one row if it has no split).
     unit_emb = {}
-    if "labse_text_mean" in arms:
+    if any(a.startswith("labse_text_") for a in arms):
         for rid in recordings:
             sents = [u.get("sentences") or [u["text"]] for u in units[rid]]
             emb = enc.embed_texts([s for ss in sents for s in ss])
@@ -221,29 +287,48 @@ def main() -> None:
         col = {d: j for j, d in enumerate(dids)}
         gidx = np.array([col[gold[q][c]] for q in qids])
         text = [" ".join(units[g.recording_id][i]["text"] for i in g.units) for g in docs]
+        rec = np.array([g.recording_id for g in docs])
+        same_rec = rec[None, :] == rec[gidx][:, None]           # [Q, D]: in the gold's recording
         for arm in arms:
-            d_emb, doc_geom = None, {}
+            # one vector per document (raw), many (vecs: rows + offsets), or none (BM25)
+            raw, vecs, d_emb, doc_geom = None, None, None, {}
             if arm.startswith("clasp_mean:"):
                 raw = np.stack(enc.pool(feats[c], "mean", fusions[arm.split(":", 1)[1]]))
+            elif arm.startswith("clasp_max:"):
+                vecs = enc.pool(end_aligned(feats[c], ends[c]), "multivector",
+                                fusions[arm.split(":", 1)[1]])
+            elif arm.startswith("clasp_max_padded:"):
+                vecs = enc.pool(feats[c], "multivector", fusions[arm.split(":", 1)[1]])
             elif arm == "labse_text_mean":
                 raw = np.stack([np.concatenate([unit_emb[g.recording_id][i] for i in g.units])
                                 .mean(axis=0) for g in docs])
+            elif arm == "labse_text_max":
+                vecs = [np.concatenate([unit_emb[g.recording_id][i] for i in g.units])
+                        for g in docs]
             elif arm != "bm25_text":
                 raise ValueError(f"unknown arm {arm!r}")
-            if arm != "bm25_text":
+            if raw is not None:
                 d_emb = l2n(raw)
                 doc_geom = embedding_stats(raw, n_sub=pool_size, seed=seed)
+            if vecs is not None:
+                n_vec = [len(v) for v in vecs]
+                vecs = (l2n(np.concatenate(vecs)), np.cumsum([0] + n_vec))
             for qf in qfields:
                 t0 = time.perf_counter()
                 geom = dict(doc_geom)
-                if d_emb is None:
-                    scores = bm25_scores(qtexts[qf], text)
-                else:
+                if d_emb is not None:
                     scores = q_embs[qf] @ d_emb.T
+                elif vecs is not None:
+                    scores = score_maxsim(q_embs[qf], *vecs)
+                else:
+                    scores = bm25_scores(qtexts[qf], text)
+                if arm != "bm25_text":
                     geom.update(score_stats(scores, gidx))
-                result = score_condition(scores, gidx, qids, dids, pool_size, seed)
+                result, ranks = score_condition(scores, gidx, qids, dids, pool_size, seed)
                 result["geometry"] = geom
                 result["doc_duration_s_median"] = float(np.median([g.duration_s for g in docs]))
+                if vecs is not None:
+                    result["vectors_per_doc_median"] = float(np.median(n_vec))
                 result["dropped_questions"] = dropped
                 result["query_field"] = qf
 
@@ -259,10 +344,17 @@ def main() -> None:
                     wall_clock_s=round(time.perf_counter() - t0, 2),
                     **({"notes": f"checkpoint {ckpts[arm.split(':', 1)[1]]}",
                         "checkpoint_sha256": ckpt_sha[arm.split(":", 1)[1]]}
-                       if arm.startswith("clasp_mean:") else {}))
+                       if arm.startswith("clasp_") else {}))
                 write_run(run_dir, manifest, result)
+                # Pessimistic ties within the gold's recording too, as in ranks_from_scores.
+                g_score = scores[np.arange(len(qids)), gidx][:, None]
+                (run_dir / "per_query.json").write_text(json.dumps({
+                    "query_ids": qids, "rank": ranks.tolist(),
+                    "top1": [dids[j] for j in scores.argmax(axis=1)],
+                    "rank_in_recording": (same_rec & (scores >= g_score)).sum(axis=1).tolist()}))
                 row = {"duration": c, "arm": arm, "query": qf, "n_docs": len(dids),
                        "n_queries": len(qids),
+                       "vectors_per_doc": result.get("vectors_per_doc_median", float("nan")),
                        "full_Hits@1": result["full_pool"]["Hits@1"],
                        "full_Hits@10": result["full_pool"]["Hits@10"],
                        "full_MRR": result["full_pool"]["MRR"],
@@ -278,7 +370,7 @@ def main() -> None:
                 print(f"[{c:>9} | {arm:22s} | {qf:12s}] full H@1 {row['full_Hits@1']:.3f}  "
                       f"fixed({pool_size}) H@1 {row['fixed_Hits@1']:.3f} "
                       f"[{row['fixed_Hits@1_lo']:.3f}, {row['fixed_Hits@1_hi']:.3f}]  "
-                      f"pairwise_cos {row['pairwise_cos']:.3f}  "
+                      f"margin {row['margin']:+.3f}  pairwise_cos {row['pairwise_cos']:.3f}  "
                       f"eff_rank@{pool_size} {row['effective_rank_sub']:.1f}")
 
     # Each query's gold document per condition, so runs can be re-scored on other

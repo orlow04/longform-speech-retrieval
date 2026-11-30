@@ -14,6 +14,11 @@ kept, so pooling is a choice made afterwards, not baked into extraction:
                  features over chunks, then fuse once
     multivector  fuse every chunk separately ([C, 768]), for max-sim
 
+CLASP pads a short last chunk. A partial chunk embeds measurably closer to
+every text query than a full one, so under max-sim it wins far more often than
+its content warrants. ``end_chunk_features`` gives the alternative: a full
+window ending where the audio ends, overlapping the chunk before it.
+
 The checkpoint is a whole pickled module saved from a notebook, so its class
 must be importable as ``__main__.HubertLabseConcat`` when it is loaded.
 """
@@ -123,6 +128,17 @@ def prepare_waveform(x: np.ndarray, rate: int) -> np.ndarray:
     return y.astype(np.float32)
 
 
+def end_window(y: np.ndarray, chunk_samples: int) -> np.ndarray | None:
+    """The last ``chunk_samples`` of ``y``: a full chunk ending where ``y`` ends.
+
+    None when ``chunks_of`` leaves no partial last chunk to replace: ``y`` fits
+    in one chunk, or divides into whole chunks.
+    """
+    if len(y) <= chunk_samples or len(y) % chunk_samples == 0:
+        return None
+    return y[-chunk_samples:]
+
+
 def chunks_of(y: np.ndarray, chunk_samples: int) -> list[np.ndarray]:
     """Consecutive chunks; each padded to 1 s (as in CLASP, which also pads the last one)."""
     out = []
@@ -190,9 +206,21 @@ class ClaspEncoder:
         self.labse = SentenceTransformer(labse_model, device=str(self.device))
 
     def chunk_features(self, x: np.ndarray, rate: int) -> ChunkFeatures:
+        return self._features(chunks_of(prepare_waveform(x, rate), self.chunk_samples))
+
+    def end_chunk_features(self, x: np.ndarray, rate: int) -> ChunkFeatures | None:
+        """Features of the window replacing ``chunk_features``' partial last chunk.
+
+        The audio is prepared exactly as in ``chunk_features`` (so peak-normalised
+        over all of ``x``), then the last ``chunk_s`` are taken (``end_window``).
+        None when there is no partial last chunk to replace.
+        """
+        y = end_window(prepare_waveform(x, rate), self.chunk_samples)
+        return None if y is None else self._features([y])
+
+    def _features(self, pieces: list[np.ndarray]) -> ChunkFeatures:
         import torch
 
-        pieces = chunks_of(prepare_waveform(x, rate), self.chunk_samples)
         hub, img = [], []
         bs = self.chunk_batch_size
         with torch.no_grad():

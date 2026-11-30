@@ -10,7 +10,7 @@ device: cuda
 chunk_s: 20.0
 durations: [paragraph, 30, 60, 300, 1800]
 pool_size: null
-arms: [clasp_mean, labse_text_mean, bm25_text]
+arms: [clasp_mean, labse_text_mean, bm25_text, clasp_max, clasp_max_padded, labse_text_max]
 cache: cache
 
 builds:
