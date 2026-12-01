@@ -1,7 +1,8 @@
 # Duration pilot: results
 
 Stage 1 of the plan (Notion card "Validar o problema"). Status: **done**
-(last run 2026-11-14). This file holds every metric of the pilot in one
+(runs 2026-11-14; max-sim arms 2026-11-30, section "Max-sim versus mean
+pooling"). This file holds every metric of the pilot in one
 place. The design discussion and what follows from it are in
 [PLAN.md](PLAN.md), section "Pilot".
 
@@ -263,6 +264,107 @@ comparable across durations (compare it with its chance level).
 | LaBSE text mean | key sentence | one recording | 0.858 | 0.949 | 0.840 | 0.780 |
 | LaBSE text mean | key sentence | 5 min | 0.398 | 0.409 | 0.458 | 0.324 |
 | LaBSE text mean | key sentence | 30 min | 0.115 | 0.106 | 0.133 | 0.105 |
+
+## Max-sim versus mean pooling (2026-11-30)
+
+Same documents, questions and pools as above. A document now scores the
+cosine of its *best* piece instead of the cosine of its mean (CLASP's
+`max_sim_similarity_matrix`, i.e. ColBERT MaxSim with one query vector):
+
+- `clasp_max`: one fused CLASP vector per 20 s chunk. A partial last chunk is
+  replaced by the full 20 s window that ends where the document ends.
+- `clasp_max_padded`: CLASP's own chunking, with the short last chunk padded,
+  kept to measure that artifact.
+- `labse_text_max`: one LaBSE vector per transcript sentence, the text control.
+
+Run on the 4090 with the official checkpoint; parity with CLASP's code OK on
+both datasets; 34 min (Spoken-SQuAD) + 6 min (SPIRAL).
+`results/pilot_4090_20261130-165916.tar.gz`, `runs/20261130-165934_*`
+(Spoken-SQuAD) and `runs/20261130-173345_*` (SPIRAL).
+
+### Spoken-SQuAD, fixed pool of 73 (chance 0.014)
+
+Hits@1, 95% CI for CLASP max. Pieces per document (median): CLASP chunks
+3 / 2 / 4 / 16 / 90, LaBSE sentences 4 / 2 / 5 / 24 / 132.
+
+| Duration | CLASP mean | CLASP max | CLASP max, padded | LaBSE text mean | LaBSE text max | BM25 text |
+|---|---|---|---|---|---|---|
+| paragraph | 0.226 | **0.297** [0.287, 0.308] | 0.184 | 0.819 | 0.856 | 0.937 |
+| 30 s | 0.223 | **0.297** [0.287, 0.307] | 0.209 | 0.832 | 0.857 | 0.923 |
+| 1 min | 0.211 | **0.278** [0.268, 0.288] | 0.168 | 0.782 | 0.844 | 0.923 |
+| 5 min | 0.231 | 0.214 [0.206, 0.223] | 0.143 | 0.666 | 0.796 | 0.903 |
+| 30 min | 0.229 | 0.183 [0.173, 0.194] | 0.148 | 0.596 | 0.744 | 0.859 |
+
+Paired differences on the same 5,342 questions (per-question fixed-pool
+Hits@1; bootstrap 95% CI):
+
+| Duration | CLASP max − mean | CLASP max − padded | LaBSE max − mean |
+|---|---|---|---|
+| paragraph | +0.071 [+0.063, +0.080] | +0.113 [+0.106, +0.121] | +0.036 [+0.030, +0.042] |
+| 30 s | +0.074 [+0.066, +0.081] | +0.088 [+0.079, +0.096] | +0.026 [+0.021, +0.030] |
+| 1 min | +0.067 [+0.059, +0.075] | +0.110 [+0.103, +0.118] | +0.062 [+0.055, +0.068] |
+| 5 min | −0.017 [−0.025, −0.009] | +0.072 [+0.066, +0.078] | +0.130 [+0.120, +0.140] |
+| 30 min | −0.046 [−0.058, −0.033] | +0.035 [+0.028, +0.042] | +0.148 [+0.134, +0.162] |
+
+### SPIRAL, fixed pool of 49 (chance 0.020)
+
+Hits@1 as question / key sentence. Pieces per document: CLASP chunks
+5 / 15 / 91, LaBSE sentences 18.5 / 58 / 353.
+
+| Duration | CLASP mean | CLASP max | CLASP max, padded | LaBSE text mean | LaBSE text max | BM25 text |
+|---|---|---|---|---|---|---|
+| one recording | 0.098 / 0.111 | 0.133 / 0.192 | 0.078 / 0.085 | 0.686 / 0.858 | 0.815 / 0.999 | 0.956 / 1.000 |
+| 5 min | 0.057 / 0.057 | 0.068 / 0.123 | 0.046 / 0.072 | 0.290 / 0.398 | 0.733 / 0.998 | 0.917 / 0.998 |
+| 30 min | 0.030 / 0.037 | 0.041 / 0.063 | 0.032 / 0.050 | 0.093 / 0.115 | 0.598 / 0.996 | 0.719 / 0.965 |
+
+Paired, question as query: CLASP max − mean +0.035 [+0.020, +0.050] /
++0.011 [−0.004, +0.027] / +0.011 [−0.005, +0.027]; LaBSE max − mean +0.129 /
++0.443 / +0.505 (all intervals above zero). Key sentence as query: CLASP max −
+mean +0.081 / +0.066 / +0.026, all above zero. The LaBSE max row for the key
+sentence is trivially near 1.0: the query is one of the document's sentences.
+
+Full pool (every recording's sentences compete, however they are grouped),
+LaBSE text max, question: 0.591 / 0.592 / 0.598.
+
+### What the max-sim run says
+
+1. **The padded last chunk is a real artifact, everywhere.** End-aligned
+   max-sim beats padded max-sim at every duration on both datasets: by 3.5 to
+   11.3 points on Spoken-SQuAD, and up to 10.7 on SPIRAL. With padded chunks,
+   max-sim *loses* to mean pooling at the paragraph (0.184 vs 0.226). With
+   end-aligned chunks it *wins* (0.297 vs 0.226). ParaSpeechRAG concluded that
+   chunking with max-sim hurts CLASP (0.547 vs 0.954 on its passage
+   self-retrieval task) using padded chunks. On this task the sign flips once
+   the artifact is removed. Check it on ParaSpeechRAG's own task before saying
+   so there.
+2. **For CLASP, max-sim helps when a document has few chunks and hurts when it
+   has many**: +7 points up to 1 min (2–4 chunks), −1.7 at 5 min (16 chunks),
+   −4.6 at 30 min (90 chunks). CLASP's chunk-level signal is weak. The gold
+   chunk's cosine (0.08–0.11) sits below the best wrong document's best chunk
+   (0.14), so a maximum over many chunks mostly rewards noise. The more chunks
+   a wrong document has, the more chances one of them beats the gold. Mean
+   pooling averages that noise away, and that is why it is flat.
+3. **For text, max-sim beats mean everywhere, more so as documents grow**:
+   +3.6 → +14.8 points on Spoken-SQuAD, +12.9 → +50.5 on SPIRAL. On SPIRAL's
+   topically mixed 30 min documents it turns a collapse (mean 0.093) into a
+   moderate loss (max 0.598). With the encoder held fixed, changing only the
+   pooling rule recovers most of the duration loss. That is the pilot's
+   reading 2 (it is the pooling rule), now shown directly.
+4. **Under max-sim, what remains of the duration effect is pool size, not
+   representation.** In the full pool, LaBSE max on SPIRAL is flat with
+   duration (0.591 / 0.592 / 0.598). The same sentences compete however they
+   are grouped. The fixed pool of 49 documents holds ~900 competing sentences
+   at one recording but ~18,000 at 30 min, and that alone produces the decline
+   from 0.815 to 0.598 (at 30 min the fixed pool *is* the full pool, so
+   0.598 = 0.598). A fixed number of documents is the right control for
+   one-vector-per-document retrieval and the wrong one for multi-vector
+   retrieval, which should be compared at equal content. Stage 2's haystacks
+   do that: equal minutes of audio, equal windows.
+5. **Implication.** Scoring a long recording by its best segment is the right
+   default, but only for an encoder whose segment-level signal clears the
+   noise. CLASP's does not. A stronger encoder (stage 2; SENSE's first numbers
+   are close to BM25 on gold text) is what makes segment-level scoring pay off
+   at length.
 
 ## Latent space
 

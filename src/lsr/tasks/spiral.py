@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import wave
 from pathlib import Path
 
@@ -49,8 +50,25 @@ def read_spiral(jsonl: Path) -> list[dict]:
             "transcript_type": r["metadata"]["transcript_type"],
             "main_topic": r["metadata"]["main_topic"],
             "subtopic": r["metadata"]["subtopic"],
+            **_choices(r["test_question"]),
         })
     return rows
+
+
+_LETTER = re.compile(r"^[A-Z][.)]\s*")
+
+
+def _choices(test_question: dict) -> dict:
+    """The choices without their letters, and the correct one as the reference answer."""
+    choices = [_LETTER.sub("", " ".join(c.split())) for c in test_question["choices"]]
+    answer = _LETTER.sub("", " ".join(test_question["correct_answer"].split()))
+    return {"choices": choices, "answer": answer}
+
+
+def spiral_answers(jsonl: Path) -> dict[str, dict]:
+    """Sample id -> ``{"answers": [correct choice], "choices": [...]}``, for existing builds."""
+    return {r["id"]: {"answers": [r["answer"]], "choices": r["choices"]}
+            for r in read_spiral(jsonl)}
 
 
 def _duration_s(path: Path) -> float:
@@ -102,7 +120,7 @@ def build_spiral(jsonl: Path, wav_dir: Path, out_dir: Path, session_s: float = 3
              "key_sentence": r["key_sentence"], "key_sentence_index": r["key_sentence_index"],
              "gold_start_s": s, "gold_end_s": e, "gold_unit": "recording",
              "transcript_type": r["transcript_type"], "main_topic": r["main_topic"],
-             "subtopic": r["subtopic"]}
+             "subtopic": r["subtopic"], "answers": [r["answer"]], "choices": r["choices"]}
             for r, (s, e) in zip(members, spans)]
     write_jsonl(out_dir / "recordings.jsonl", recordings)
     write_jsonl(out_dir / "questions.jsonl", questions)

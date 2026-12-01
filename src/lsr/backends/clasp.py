@@ -204,6 +204,21 @@ class ClaspEncoder:
         self.effnet = efficientnet_b7(weights=weights).to(self.device).eval()
         self.effnet_preprocess = weights.transforms()
         self.labse = SentenceTransformer(labse_model, device=str(self.device))
+        from lsr.obs import current, freeze
+
+        for m in (self.fusion, self.hubert, self.effnet, self.labse):
+            freeze(m)
+        t = current()
+        t.model("clasp/hubert", self.hubert, model_id=hubert_model, device=self.device,
+                arch="HuBERT-large: 16 kHz chunk -> frame features [T, 1024] -> mean over T")
+        t.model("clasp/effnet", self.effnet, model_id="torchvision efficientnet_b7 (ImageNet)",
+                device=self.device,
+                arch="EfficientNet-B7 on the chunk's rendered log-STFT image -> 1000 logits")
+        t.model("clasp/fusion", self.fusion, model_id=str(checkpoint), device=self.device,
+                arch="fusion MLP: [1024 HuBERT | 1000 image] -> 768; the only part CLASP trained "
+                "(by its authors; frozen here)")
+        t.model("clasp/labse", self.labse, model_id=labse_model, device=self.device,
+                arch="LaBSE sentence encoder -> L2, 768-d (CLASP's text side)")
 
     def chunk_features(self, x: np.ndarray, rate: int) -> ChunkFeatures:
         return self._features(chunks_of(prepare_waveform(x, rate), self.chunk_samples))

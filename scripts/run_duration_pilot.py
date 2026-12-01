@@ -72,6 +72,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from lsr import obs
 from lsr.audio import read_wav
 from lsr.eval import (
     bootstrap_ci,
@@ -221,6 +222,7 @@ def main() -> None:
     build_dir = Path(cfg["build"])
     conds = [str(c) for c in cfg["durations"]]
     stamp = time.strftime("%Y%m%d-%H%M%S")
+    trace = obs.start("duration_pilot")
 
     recordings, questions, units = load_build(build_dir)
     groups = {c: make_groups(c, recordings, units) for c in conds}
@@ -244,10 +246,13 @@ def main() -> None:
     print(f"{len(recordings)} recordings, {len(qids)} questions "
           f"({dropped} dropped: gold straddles a document boundary somewhere), "
           f"fixed pool {pool_size}")
+    trace.datum(build_dir.name, recordings=len(recordings), questions=len(qids),
+                dropped=dropped, source=source, query_fields=qfields, fixed_pool=pool_size,
+                hours=round(sum(r["duration_s"] for r in recordings.values()) / 3600, 1))
     for c in conds:
         d = [g.duration_s for g in flat[c]]
-        print(f"  {c:>9}: {len(d)} documents, duration median {np.median(d):.1f}s "
-              f"[{min(d):.1f}, {max(d):.1f}]")
+        trace.datum(f"documents@{c}", documents=len(d), median_s=round(float(np.median(d)), 1),
+                    min_s=round(min(d), 1), max_s=round(max(d), 1))
 
     import torch  # noqa: F401  (backends below need it; fail early if missing)
 
@@ -267,10 +272,19 @@ def main() -> None:
             for a in ([f"{arm}:{k}" for k in ckpts]
                       if arm in ("clasp_mean", "clasp_max", "clasp_max_padded") else [arm])]
     q_embs = {f: enc.embed_texts(t) for f, t in qtexts.items()}
+    for f, e in q_embs.items():
+        trace.step("embed", "queries", f"{len(qids)} {f} texts", e, op="LaBSE -> L2")
     feats, ends = chunk_features(enc, build_dir, recordings, groups,
                                  build_dir / cfg.get("cache", "cache"),
                                  end=any(a.startswith("clasp_max:") for a in arms)) \
         if any(a.startswith("clasp_") for a in arms) else ({}, {})
+    for c in feats:
+        k = sum(len(f.hubert) for f in feats[c])
+        trace.step("features", "CLASP chunks", f"{c}: {len(feats[c])} documents cut into "
+                   f"{k} chunks of <= 20 s @ 16 kHz",
+                   f"HuBERT frame mean [{k}, 1024] + EfficientNet-B7 logits [{k}, 1000]",
+                   op="frozen HuBERT-large, frozen EfficientNet-B7 on the log-STFT image",
+                   end_windows=len(ends.get(c, {})))
     # Per unit, its sentence embeddings: [n_sentences, 768] (one row if it has no split).
     unit_emb = {}
     if any(a.startswith("labse_text_") for a in arms):
@@ -279,6 +293,9 @@ def main() -> None:
             emb = enc.embed_texts([s for ss in sents for s in ss])
             off = np.cumsum([0] + [len(ss) for ss in sents])
             unit_emb[rid] = [emb[a:b] for a, b in zip(off[:-1], off[1:])]
+        allsent = np.concatenate([e for r in unit_emb.values() for e in r])
+        trace.step("embed", "transcript sentences", f"{len(allsent)} gold sentences", allsent,
+                   op="LaBSE -> L2")
 
     summary = []
     for c in conds:
@@ -313,6 +330,16 @@ def main() -> None:
             if vecs is not None:
                 n_vec = [len(v) for v in vecs]
                 vecs = (l2n(np.concatenate(vecs)), np.cumsum([0] + n_vec))
+            how = {"clasp_mean": "chunk features averaged per document, fused once -> L2",
+                   "clasp_max": "each chunk fused (last = end-aligned 20 s window) -> L2",
+                   "clasp_max_padded": "each chunk fused (padded last chunk) -> L2",
+                   "labse_text_mean": "mean of the document's sentence vectors -> L2",
+                   "labse_text_max": "the document's sentence vectors, kept apart -> L2",
+                   "bm25_text": "BM25 index over the document's gold text"}[arm.split(":")[0]]
+            trace.step("represent", arm, f"{c}: {len(docs)} documents",
+                       d_emb if d_emb is not None else vecs[0] if vecs is not None
+                       else f"{len(docs)} texts", op=how,
+                       **({"vectors_per_doc": float(np.median(n_vec))} if vecs is not None else {}))
             for qf in qfields:
                 t0 = time.perf_counter()
                 geom = dict(doc_geom)
@@ -367,6 +394,11 @@ def main() -> None:
                            "top1_var", "top1_var_sub", "gold_cos",
                            "best_negative_cos", "margin")}}
                 summary.append(row)
+                trace.step("score", arm, f"{c}: {len(qids)} {qf} queries x {len(dids)} documents",
+                           f"[{len(qids)}, {len(dids)}] "
+                           + ("cosine" if d_emb is not None else "max-sim" if vecs is not None
+                              else "BM25"), op="rank gold, pessimistic ties",
+                           fixed_hits1=round(row["fixed_Hits@1"], 4))
                 print(f"[{c:>9} | {arm:22s} | {qf:12s}] full H@1 {row['full_Hits@1']:.3f}  "
                       f"fixed({pool_size}) H@1 {row['fixed_Hits@1']:.3f} "
                       f"[{row['fixed_Hits@1_lo']:.3f}, {row['fixed_Hits@1_hi']:.3f}]  "
@@ -385,6 +417,7 @@ def main() -> None:
     lines = ["\t".join(cols)] + ["\t".join(f"{r[k]:.4f}" if isinstance(r[k], float) else str(r[k])
                                            for k in cols) for r in summary]
     out.with_suffix(".tsv").write_text("\n".join(lines) + "\n")
+    trace.write(REPO / "runs", stem=f"{stamp}_duration_pilot_pipeline")
     print(f"\nsummary: {out.with_suffix('.tsv')}")
 
 

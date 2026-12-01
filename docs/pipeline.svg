@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1056" height="616" color="#0b0b0b" viewBox="0 0 1056 616" role="img" aria-label="Stage 2 pipeline. Three datasets are built into long recordings with gold spans, cropped to 5 or 30 minute haystacks and cut into 30 second windows. A frozen text tower embeds the question and a frozen audio tower embeds each window in one space; cosine scores rank the windows inside the haystack. The top three windows, or another context per condition, go to the frozen Voxtral generator, whose answer a frozen judge grades."><style>
+text{fill:#0b0b0b;font:12px Inter,Helvetica,Arial,sans-serif}
+.h{font-size:13px;font-weight:600}
+.s{fill:#545454;font-size:11.5px}
+.lbl{fill:#545454;font-size:11.5px;paint-order:stroke;stroke:#fff;stroke-width:4px}
+.rt{font-size:13px;font-weight:700}
+.g{fill:#b8f5d0;stroke:#0b0b0b;stroke-width:1.2}
+.c{fill:#fff;stroke:#0b0b0b;stroke-width:1.2}
+.ln{stroke:#0b0b0b;stroke-width:1.2;fill:none}
+.dash{stroke-dasharray:4 3}
+.hat{fill:url(#hatch);stroke:#0b0b0b;stroke-width:1.2}
+</style><rect width="1056" height="616" fill="#ffffff"/>
+     <defs>
+      <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+     </defs>
+     <text class="rt" x="16" y="28">Retrieval: find the window that holds the answer, inside the question's own recording</text>
+     <!-- data -->
+     <rect class="c" x="16" y="44" width="200" height="68"/>
+     <text class="h" x="28" y="66">CORAAL-QA</text><text x="28" y="84">real, spontaneous speech</text><text class="s" x="28" y="101">143 recordings · 1,946 q</text>
+     <rect class="c" x="16" y="124" width="200" height="68"/>
+     <text class="h" x="28" y="146">Spoken-SQuAD</text><text x="28" y="164">TTS sentences, one article</text><text class="s" x="28" y="181">48 recordings · 5,342 q</text>
+     <rect class="c" x="16" y="204" width="200" height="68"/>
+     <text class="h" x="28" y="226">SPIRAL</text><text x="28" y="244">TTS clips, mixed topics</text><text class="s" x="28" y="261">25 sessions · 1,012 q</text>
+     <polyline class="ln" points="216,78 230,78 230,238 216,238"/><line class="ln" x1="216" y1="158" x2="230" y2="158"/>
+     <line class="ln" x1="230" y1="78" x2="242" y2="78" marker-end="url(#ah)"/>
+     <!-- build -->
+     <rect class="c" x="244" y="44" width="200" height="68"/>
+     <text class="h" x="256" y="66">Long-form build</text><text x="256" y="84">recording, questions,</text><text x="256" y="101">gold span in seconds</text>
+     <rect class="c" x="244" y="124" width="200" height="68"/>
+     <text class="h" x="256" y="146">Haystack crop</text><text x="256" y="164">5 or 30 min of the same</text><text x="256" y="181">recording, gold inside</text>
+     <rect class="c" x="244" y="204" width="200" height="68"/>
+     <text class="h" x="256" y="226">Windows</text><text x="256" y="244">30 s every 15 s: ~19 or</text><text x="256" y="261">~119 candidates per crop</text>
+     <line class="ln" x1="344" y1="112" x2="344" y2="122" marker-end="url(#ah)"/><line class="ln" x1="344" y1="192" x2="344" y2="202" marker-end="url(#ah)"/>
+     <!-- towers -->
+     <line class="ln" x1="444" y1="64" x2="470" y2="64" marker-end="url(#ah)"/>
+     <rect class="c" x="472" y="44" width="92" height="42"/><text class="h" x="518" y="70" text-anchor="middle">question</text>
+     <line class="ln" x1="564" y1="65" x2="590" y2="65" marker-end="url(#ah)"/>
+     <rect class="g" x="592" y="44" width="122" height="42"/><text class="h" x="653" y="70" text-anchor="middle">text tower</text>
+     <polyline class="ln" points="444,222 458,222 458,146 470,146" marker-end="url(#ah)"/>
+     <rect class="c" x="472" y="124" width="92" height="44"/><text class="h" x="518" y="142" text-anchor="middle">window</text><text class="s" x="518" y="159" text-anchor="middle">30 s · 16 kHz</text>
+     <line class="ln" x1="564" y1="146" x2="590" y2="146" marker-end="url(#ah)"/>
+     <rect class="g" x="592" y="124" width="122" height="44"/><text class="h" x="653" y="151" text-anchor="middle">audio tower</text>
+     <text x="472" y="196">d = 1024 SENSE · 2048 LCO, Ovis · 768 CLASP</text>
+     <line class="ln" x1="444" y1="250" x2="470" y2="250" marker-end="url(#ah)"/>
+     <rect class="g" x="472" y="228" width="92" height="44"/><text class="h" x="518" y="247" text-anchor="middle">Whisper</text><text class="s" x="518" y="263" text-anchor="middle">ASR, 809 M</text>
+     <line class="ln" x1="564" y1="250" x2="590" y2="250" marker-end="url(#ah)"/>
+     <rect class="c" x="592" y="228" width="56" height="44"/><text class="h" x="620" y="255" text-anchor="middle">BM25</text>
+     <rect class="g" x="656" y="228" width="58" height="44"/><text class="h" x="685" y="247" text-anchor="middle">BGE</text><text class="s" x="685" y="263" text-anchor="middle">768</text>
+     <text class="lbl" x="560" y="222">window text</text>
+     <!-- score and rank -->
+     <line class="ln" x1="714" y1="65" x2="828" y2="65" marker-end="url(#ah)"/><text class="lbl" x="771" y="58" text-anchor="middle">q, L2</text>
+     <line class="ln" x1="714" y1="146" x2="828" y2="146" marker-end="url(#ah)"/><text class="lbl" x="771" y="139" text-anchor="middle">w, L2, same space</text>
+     <polyline class="ln" points="714,250 806,250 806,166 828,166" marker-end="url(#ah)"/><text class="lbl" x="760" y="243" text-anchor="middle">text scores</text>
+     <rect class="c" x="830" y="44" width="210" height="132"/>
+     <text class="h" x="842" y="66">Score</text><text x="842" y="86">cosine q · w (or BM25)</text><text x="842" y="104">for every window</text><text class="s" x="842" y="122">[questions × windows]</text>
+     <line class="ln" x1="935" y1="176" x2="935" y2="190" marker-end="url(#ah)"/>
+     <rect class="c" x="830" y="192" width="210" height="80"/>
+     <text class="h" x="842" y="214">Rank in the haystack</text><text x="842" y="232">gold: overlaps span ≥ 2 s</text><text class="s" x="842" y="250">Hits@1, MRR, top-5 kept</text>
+     <polyline class="ln dash" points="444,158 452,158 452,292 960,292 960,274" marker-end="url(#ah)"/>
+     <text class="lbl" x="700" y="306" text-anchor="middle">the crop decides which windows compete</text>
+     <!-- to generation -->
+     <polyline class="ln" points="1030,272 1030,330 250,330 250,368" marker-end="url(#ah)"/>
+     <text class="lbl" x="600" y="324" text-anchor="middle">top-3 windows per question, merged in time order</text>
+     <text class="rt" x="16" y="358">Generation and grading</text>
+     <rect class="c" x="16" y="370" width="280" height="186"/>
+     <text class="h" x="28" y="392">Context, one per condition</text>
+     <text x="28" y="416" font-weight="600">closed book</text><text x="118" y="416">nothing: prior knowledge</text>
+     <text x="28" y="440" font-weight="600">oracle</text><text x="118" y="440">the gold 30 s window</text>
+     <text x="28" y="464" font-weight="600">full</text><text x="118" y="464">whole crop, 5 or 30 min</text>
+     <text x="28" y="488" font-weight="600">RAG</text><text x="118" y="488">top-3 windows, ≤ 90 s</text>
+     <text x="28" y="512" font-weight="600">cascade</text><text x="118" y="512">same windows as text</text>
+     <text class="s" x="28" y="540">300 questions per dataset, all conditions</text>
+     <line class="ln" x1="296" y1="463" x2="322" y2="463" marker-end="url(#ah)"/>
+     <rect class="g" x="324" y="370" width="300" height="186"/>
+     <text class="h" x="336" y="392">Voxtral-Mini-3B · 4.68 B</text>
+     <text x="336" y="418">clips padded to 30 s blocks</text>
+     <text x="336" y="442">Whisper-large-v3 encoder</text>
+     <text x="336" y="466">12.5 audio tokens per second</text>
+     <text x="336" y="490">Ministral-3B LLM + question</text>
+     <text x="336" y="514">greedy short answer, ≤ 48 tokens</text>
+     <text class="s" x="336" y="540">up to 40 min of audio in one prompt</text>
+     <line class="ln" x1="624" y1="463" x2="650" y2="463" marker-end="url(#ah)"/>
+     <rect class="g" x="652" y="370" width="210" height="186"/>
+     <text class="h" x="664" y="392">Judge · Qwen2.5-7B</text>
+     <text x="664" y="418">question + reference</text>
+     <text x="664" y="442">+ answer → P(yes) ≥ 0.5</text>
+     <text x="664" y="466">reference: SQuAD answers,</text>
+     <text x="664" y="490">SPIRAL's correct choice,</text>
+     <text x="664" y="514">CORAAL gold-span text</text>
+     <text class="s" x="664" y="540">7.62 B; “unknown” = wrong</text>
+     <line class="ln" x1="862" y1="463" x2="888" y2="463" marker-end="url(#ah)"/>
+     <rect class="c" x="890" y="370" width="150" height="186"/>
+     <text class="h" x="902" y="392">Metrics</text>
+     <text x="902" y="418">accuracy, 95% CI</text>
+     <text x="902" y="442">EM, F1 (SQuAD)</text>
+     <text x="902" y="466">accuracy given hit</text>
+     <text x="902" y="490">native vs assembled</text>
+     <text class="s" x="902" y="514">→ decision rule</text>
+     <!-- legend -->
+     <rect class="g" x="16" y="584" width="16" height="12"/><text class="s" x="40" y="595">frozen neural model, run on the 4090, one in memory at a time</text>
+     <rect class="c" x="470" y="584" width="16" height="12"/><text class="s" x="494" y="595">no model: CPU and numpy</text>
+    </svg>

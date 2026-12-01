@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="340" color="#0b0b0b" viewBox="0 0 640 340" role="img" aria-label="Two scoring rules for one long document. Mean pooling averages the chunk features into one vector and scores its cosine with the question. Max-sim scores every chunk and keeps the best; its last chunk is a full window aligned to the document end instead of a padded short chunk."><style>
+text{fill:#0b0b0b;font:12px Inter,Helvetica,Arial,sans-serif}
+.h{font-size:13px;font-weight:600}
+.s{fill:#545454;font-size:11.5px}
+.lbl{fill:#545454;font-size:11.5px;paint-order:stroke;stroke:#fff;stroke-width:4px}
+.rt{font-size:13px;font-weight:700}
+.g{fill:#b8f5d0;stroke:#0b0b0b;stroke-width:1.2}
+.c{fill:#fff;stroke:#0b0b0b;stroke-width:1.2}
+.ln{stroke:#0b0b0b;stroke-width:1.2;fill:none}
+.dash{stroke-dasharray:4 3}
+.hat{fill:url(#hatch);stroke:#0b0b0b;stroke-width:1.2}
+</style><rect width="640" height="340" fill="#ffffff"/>
+     <defs>
+      <marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+      <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="currentColor" stroke-width="1.2"/></pattern>
+     </defs>
+     <text class="rt" x="16" y="20">Mean pooling</text>
+     <text class="s" x="16" y="38">20 s chunks; the short tail is padded</text>
+     <text class="rt" x="336" y="20">Max-sim</text>
+     <text class="s" x="336" y="38">the tail becomes a full window ending at the end</text>
+     <rect class="c" x="16" y="52" width="54" height="30"/><rect class="c" x="74" y="52" width="54" height="30"/><rect class="c" x="132" y="52" width="54" height="30"/><rect class="c" x="190" y="52" width="54" height="30"/><rect class="c" x="248" y="52" width="30" height="30"/><rect class="hat" x="278" y="52" width="24" height="30"/>
+     <polyline class="ln" points="43,82 43,110 275,110 275,82"/><line class="ln" x1="101" y1="82" x2="101" y2="110"/><line class="ln" x1="159" y1="82" x2="159" y2="110"/><line class="ln" x1="217" y1="82" x2="217" y2="110"/>
+     <line class="ln" x1="159" y1="110" x2="159" y2="132" marker-end="url(#ah3)"/>
+     <rect class="g" x="40" y="134" width="238" height="44"/><text x="52" y="153">average the features, fuse once</text><text class="h" x="52" y="170">one vector d ∈ ℝ⁷⁶⁸</text>
+     <line class="ln" x1="159" y1="178" x2="159" y2="198" marker-end="url(#ah3)"/>
+     <rect class="c" x="40" y="200" width="238" height="40"/><text class="h" x="159" y="225" text-anchor="middle">score = cos(q, d)</text>
+     <text class="s" x="16" y="266">many chunks average toward the corpus</text>
+     <text class="s" x="16" y="283">centroid: contraction ≈ 1/√n when unrelated</text>
+     <rect class="c" x="336" y="52" width="54" height="30"/><rect class="c" x="394" y="52" width="54" height="30"/><rect class="c" x="452" y="52" width="54" height="30"/><rect class="c" x="510" y="52" width="54" height="30"/>
+     <rect class="g" x="544" y="46" width="54" height="30"/>
+     <g class="ln" marker-end="url(#ah3)"><line x1="363" y1="82" x2="363" y2="132"/><line x1="421" y1="82" x2="421" y2="132"/><line x1="479" y1="82" x2="479" y2="132"/><line x1="530" y1="82" x2="530" y2="132"/><line x1="583" y1="76" x2="583" y2="132"/></g>
+     <rect class="c" x="336" y="134" width="54" height="44"/><text x="363" y="160" text-anchor="middle">.08</text>
+     <rect class="c" x="394" y="134" width="54" height="44"/><text x="421" y="160" text-anchor="middle">.03</text>
+     <rect class="g" x="452" y="134" width="54" height="44"/><text class="h" x="479" y="160" text-anchor="middle">.21</text>
+     <rect class="c" x="510" y="134" width="40" height="44"/><text x="530" y="160" text-anchor="middle">.05</text>
+     <rect class="c" x="558" y="134" width="40" height="44"/><text x="578" y="160" text-anchor="middle">.11</text>
+     <text class="s" x="336" y="194">cos(q, cᵢ) per chunk</text>
+     <line class="ln" x1="479" y1="178" x2="479" y2="198" marker-end="url(#ah3)"/>
+     <rect class="c" x="336" y="200" width="262" height="40"/><text class="h" x="467" y="225" text-anchor="middle">score = max over chunks</text>
+     <text class="s" x="336" y="266">more chunks mean more chances for a</text>
+     <text class="s" x="336" y="283">wrong document to beat the gold</text>
+     <text class="s" x="16" y="314">Example cosines are illustrative.</text>
+     <text class="s" x="16" y="330">CLASP chunks per document: 2–4 up to 1 min, 16 at 5 min, 90 at 30 min.</text>
+    </svg>

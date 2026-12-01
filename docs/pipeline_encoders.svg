@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1056" height="470" color="#0b0b0b" viewBox="0 0 1056 470" role="img" aria-label="Inside the four retrieval arms. SENSE: fbank, w2v-BERT 2.0, attention pooling, 1024 dimensions. LCO and Ovis: mel spectrogram, Qwen2.5-Omni audio encoder at 25 tokens per second, 36-layer LLM, last token, 2048 dimensions. CLASP: 20 second chunks, HuBERT mean and EfficientNet-B7 logits, fusion MLP, 768 dimensions. Cascade: Whisper segments, window text, BM25 or BGE 768."><style>
+text{fill:#0b0b0b;font:12px Inter,Helvetica,Arial,sans-serif}
+.h{font-size:13px;font-weight:600}
+.s{fill:#545454;font-size:11.5px}
+.lbl{fill:#545454;font-size:11.5px;paint-order:stroke;stroke:#fff;stroke-width:4px}
+.rt{font-size:13px;font-weight:700}
+.g{fill:#b8f5d0;stroke:#0b0b0b;stroke-width:1.2}
+.c{fill:#fff;stroke:#0b0b0b;stroke-width:1.2}
+.ln{stroke:#0b0b0b;stroke-width:1.2;fill:none}
+.dash{stroke-dasharray:4 3}
+.hat{fill:url(#hatch);stroke:#0b0b0b;stroke-width:1.2}
+</style><rect width="1056" height="470" fill="#ffffff"/>
+     <defs>
+      <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+     </defs>
+     <text class="rt" x="16" y="24">SENSE · 580 M + 568 M</text>
+     <text class="rt" x="278" y="24">LCO and Ovis · 4.7 B each</text>
+     <text class="rt" x="540" y="24">CLASP · four frozen parts</text>
+     <text class="rt" x="802" y="24">Cascade · 809 M + 109 M</text>
+     <!-- SENSE -->
+     <rect class="c" x="16" y="40" width="238" height="46"/><text x="28" y="59">30 s window, 16 kHz</text><text class="s" x="28" y="77">[480,000] samples</text>
+     <rect class="c" x="16" y="102" width="238" height="46"/><text x="28" y="121">80-mel fbank, 2 frames stacked</text><text class="s" x="28" y="139">[1,500 × 160]</text>
+     <rect class="g" x="16" y="164" width="238" height="46"/><text x="28" y="183">w2v-BERT 2.0, 24 layers</text><text class="s" x="28" y="201">[1,500 × 1,024] frames</text>
+     <rect class="g" x="16" y="226" width="238" height="46"/><text x="28" y="245">attention pooling over frames</text><text class="s" x="28" y="263">[1,024]</text>
+     <rect class="c" x="16" y="288" width="238" height="46"/><text x="28" y="307">L2 normalise</text><text class="h" x="28" y="325">w ∈ ℝ¹⁰²⁴</text>
+     <rect class="g" x="16" y="364" width="238" height="46"/><text x="28" y="383">question → bge-m3, CLS</text><text class="h" x="28" y="401">q ∈ ℝ¹⁰²⁴ (SENSE's teacher)</text>
+     <!-- LCO / Ovis -->
+     <rect class="c" x="278" y="40" width="238" height="46"/><text x="290" y="59">30 s window, 16 kHz</text><text class="s" x="290" y="77">[480,000] samples</text>
+     <rect class="c" x="278" y="102" width="238" height="46"/><text x="290" y="121">128-mel log spectrogram</text><text class="s" x="290" y="139">[128 × 3,000]</text>
+     <rect class="g" x="278" y="164" width="238" height="46"/><text x="290" y="183">audio encoder, 32 layers</text><text class="s" x="290" y="201">[750 × 2,048], 25 tokens/s</text>
+     <rect class="g" x="278" y="226" width="238" height="46"/><text x="290" y="245">LLM, 36 layers: prompt + audio</text><text class="s" x="290" y="263">[≈790 × 2,048] hidden states</text>
+     <rect class="g" x="278" y="288" width="238" height="46"/><text x="290" y="307">last token's hidden state, L2</text><text class="h" x="290" y="325">w ∈ ℝ²⁰⁴⁸</text>
+     <rect class="g" x="278" y="364" width="238" height="46"/><text x="290" y="383">question in the same prompt</text><text class="h" x="290" y="401">q ∈ ℝ²⁰⁴⁸, same LLM</text>
+     <!-- CLASP -->
+     <rect class="c" x="540" y="40" width="238" height="46"/><text x="552" y="59">window → 20 s chunks</text><text class="s" x="552" y="77">2 × [320,000] samples</text>
+     <rect class="g" x="540" y="102" width="115" height="46"/><text x="550" y="121" font-size="11.5">HuBERT-large</text><text class="s" x="550" y="139">mean → [1,024]</text>
+     <rect class="g" x="663" y="102" width="115" height="46"/><text x="673" y="121" font-size="11.5">STFT image →</text><text class="s" x="673" y="139" font-size="11">EffNet-B7 [1,000]</text>
+     <rect class="c" x="540" y="164" width="238" height="46"/><text x="552" y="183">mean over the chunks</text><text class="s" x="552" y="201">[1,024] and [1,000]</text>
+     <rect class="g" x="540" y="226" width="238" height="46"/><text x="552" y="245">fusion MLP, 6.3 M (CLASP)</text><text class="s" x="552" y="263">[1,024] + [1,000] → [768]</text>
+     <rect class="c" x="540" y="288" width="238" height="46"/><text x="552" y="307">L2 normalise</text><text class="h" x="552" y="325">w ∈ ℝ⁷⁶⁸</text>
+     <rect class="g" x="540" y="364" width="238" height="46"/><text x="552" y="383">question → LaBSE, 471 M</text><text class="h" x="552" y="401">q ∈ ℝ⁷⁶⁸</text>
+     <!-- cascade -->
+     <rect class="c" x="802" y="40" width="238" height="46"/><text x="814" y="59">whole recording, 16 kHz</text><text class="s" x="814" y="77">one pass per recording</text>
+     <rect class="g" x="802" y="102" width="238" height="46"/><text x="814" y="121">Whisper large-v3-turbo</text><text class="s" x="814" y="139">timed segments, ≈ 5 s each</text>
+     <rect class="c" x="802" y="164" width="238" height="46"/><text x="814" y="183">window text: segments inside</text><text class="s" x="814" y="201">one string per window</text>
+     <rect class="c" x="802" y="226" width="115" height="46"/><text x="812" y="245">BM25</text><text class="s" x="812" y="263">sparse terms</text>
+     <rect class="g" x="925" y="226" width="115" height="46"/><text x="935" y="245">BGE-base</text><text class="s" x="935" y="263">[768], L2</text>
+     <rect class="c" x="802" y="288" width="238" height="46"/><text x="814" y="307">BM25 score or cosine</text><text class="h" x="814" y="325">w ∈ ℝ⁷⁶⁸ (BGE only)</text>
+     <rect class="g" x="802" y="364" width="238" height="46"/><text x="814" y="383">question (+ BGE prefix)</text><text class="h" x="814" y="401">q ∈ ℝ⁷⁶⁸ or BM25 terms</text>
+     <!-- arrows down -->
+     <g class="ln" marker-end="url(#ah2)">
+      <line x1="135" y1="86" x2="135" y2="100"/><line x1="135" y1="148" x2="135" y2="162"/><line x1="135" y1="210" x2="135" y2="224"/><line x1="135" y1="272" x2="135" y2="286"/>
+      <line x1="397" y1="86" x2="397" y2="100"/><line x1="397" y1="148" x2="397" y2="162"/><line x1="397" y1="210" x2="397" y2="224"/><line x1="397" y1="272" x2="397" y2="286"/>
+      <line x1="597" y1="86" x2="597" y2="100"/><line x1="720" y1="86" x2="720" y2="100"/><line x1="597" y1="148" x2="597" y2="162"/><line x1="720" y1="148" x2="720" y2="162"/><line x1="659" y1="210" x2="659" y2="224"/><line x1="659" y1="272" x2="659" y2="286"/>
+      <line x1="921" y1="86" x2="921" y2="100"/><line x1="921" y1="148" x2="921" y2="162"/><line x1="859" y1="210" x2="859" y2="224"/><line x1="982" y1="210" x2="982" y2="224"/><line x1="859" y1="272" x2="859" y2="286"/><line x1="982" y1="272" x2="982" y2="286"/>
+     </g>
+     <line class="ln dash" x1="16" y1="349" x2="318" y2="349"/><line class="ln dash" x1="738" y1="349" x2="1040" y2="349"/>
+     <text class="lbl" x="528" y="353" text-anchor="middle">audio side above, text side below: same space, score = q · w</text>
+     <text class="s" x="16" y="440">Every vector is L2-normalised, so the dot product is the cosine. One vector per 30 s window: the windows of a haystack compete as documents.</text>
+     <text class="s" x="16" y="458">CLASP's 30 s window gives two 20 s chunks: the second is padded in mean pooling, end-aligned in the pilot's max-sim arm.</text>
+    </svg>

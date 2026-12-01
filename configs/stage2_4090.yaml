@@ -1,0 +1,80 @@
+# Stage 2 on the 4090 (lab150): SENSE, LCO-Embedding-Omni-3B and Ovis-Omni-Embedding-3B
+# screened end to end (retrieval -> Voxtral answer -> judge) on native long recordings
+# (CORAAL-QA interviews) and assembled ones (Spoken-SQuAD articles, SPIRAL sessions), at
+# equal haystack lengths. docs/PLAN.md, "Stage 2".
+#
+#   bash scripts/run_stage2_4090.sh            # check, retrieval, then generation
+#
+# The same file drives scripts/build_longaudio.py, check_embedders.py, run_longaudio.py
+# and run_rag.py.
+seed: 0
+
+builds:
+  # --- native: spontaneous sociolinguistic interviews, hand-labelled answer spans (~8 s)
+  coraal_native:
+    build: coraal_qa
+    qa_dir: ${LSR_DATA}/coraal_qa
+    coraal_dir: ${LSR_DATA}/coraal
+    dir: data/builds/longaudio/coraal_native
+  # --- assembled, one topic per recording: TTS sentences of a SQuAD article, in order.
+  # The duration pilot's build (same directory): reused, answers added in place.
+  squad_dev:
+    build: spoken_squad
+    json: ${LSR_DATA}/spoken_squad/spoken_test-v1.1.json
+    text_json: ${LSR_DATA}/squad/dev-v1.1.json
+    wav_dir: /timevoz/CLASP/data/datasets/spoken_squad/dev_wav
+    dir: data/builds/longaudio/squad_dev
+    gold_units: [sentence]
+  # --- assembled, mixed topics: whole SPIRAL recordings joined in shuffled order.
+  # The pilot's build, kept as the source of spiral_sentence; not scored itself
+  # (its gold is the whole ~87 s recording).
+  spiral:
+    build: spiral
+    jsonl: ${LSR_DATA}/spiral/data.jsonl
+    wav_dir: ${LSR_DATA}/spiral/wavs
+    session_s: 3600
+    seed: 0
+    dir: data/builds/longaudio/spiral
+    score: false
+  spiral_sentence:          # the same audio; gold = where Whisper hears the key sentence
+    build: asr_aligned
+    from: spiral
+    asr: openai/whisper-large-v3-turbo
+    min_f1: 0.6
+    dir: data/builds/longaudio/spiral_sentence
+    gold_units: [sentence]
+
+windows:
+  - {window_s: 30, hop_s: 15}
+min_overlap_s: 2.0
+# Seconds of the question's own recording searched (null = all of it). 5 and 30 min are
+# the matched lengths; whole recordings differ by dataset (~45 / ~43 / ~60 min).
+haystacks: [300, 1800, null]
+
+# CLASP is left out here: ~6 h of feature extraction on these windows for an encoder the
+# pilot already put at the floor. Add `clasp` to the arms to include it (cached, so only
+# its own extraction runs).
+arms: [random, cue_only, bm25_clean, dense_clean, bm25_asr, dense_asr, sense, lco, ovis]
+embedders:
+  clasp: {kind: clasp, checkpoint: /timevoz/CLASP/models/checkpoints/CLASP_Concat_Final_Fusion_Encoder.pt}
+  sense: {kind: sense}
+  lco: {kind: qwen_omni, preset: lco}
+  ovis: {kind: qwen_omni, preset: ovis, format: auto}   # chosen by check_embedders.py
+text_encoder: BAAI/bge-base-en-v1.5
+query_prefix: "Represent this sentence for searching relevant passages: "
+asr: openai/whisper-large-v3-turbo
+asr_batch_size: 8
+diagnostic_recordings: 50
+librispeech_dir: ${LSR_DATA}/librispeech
+
+rag:
+  windows: {window_s: 30, hop_s: 15}
+  haystacks: [300, 1800]
+  questions_per_build: 300       # the same seeded sample in every condition
+  k: 3                           # windows given to the generator, merged in time order
+  conditions: [closed_book, oracle_audio, oracle_text, full_audio, rag_audio, rag_text]
+  rag_arms: [random, bm25_clean, dense_asr, sense, lco, ovis]
+  text_arms: [dense_asr]         # the cascade: the same windows as Whisper text
+  max_audio_s: 2400
+  generator: {kind: voxtral, model: mistralai/Voxtral-Mini-3B-2507, max_new_tokens: 48}
+  judge: {model: Qwen/Qwen2.5-7B-Instruct, batch_size: 16}

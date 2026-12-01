@@ -12,8 +12,13 @@ retrieval can be attributed to it:
                 a native build — CLSR Table 5's construction. The host's own
                 questions are kept (``origin`` "host") as a native control in
                 the very same audio; the inserted ones are ``origin`` "spliced".
+- ``asr_aligned`` the same recordings, untouched; each question with a
+                ``key_sentence`` gets its gold narrowed from the source
+                recording to the ASR chunks that say the sentence
+                (``lsr.longaudio.align``). For SPIRAL, whose annotations give
+                the sentence's index but not its time.
 
-All three go through one mechanism: an output recording is a list of segments,
+The first three go through one mechanism: an output recording is a list of segments,
 each a time range of some source recording, and every timestamp (gold spans,
 transcripts) is mapped through that list. Output is 16-bit mono at the source
 rate (``spliced``: the host's rate, pieces resampled).
@@ -21,6 +26,7 @@ rate (``spliced``: the host's rate, pieces resampled).
 
 from __future__ import annotations
 
+import os
 import random
 from dataclasses import dataclass
 from pathlib import Path
@@ -217,3 +223,76 @@ def spliced(src_dir: Path, host_dir: Path, out_dir: Path, pieces_per_host: int =
         recordings.append(r)
         questions += q
     return _write(out_dir, recordings, questions)
+
+
+def asr_aligned(src_dir: Path, out_dir: Path, chunks: dict[str, list], min_f1: float = 0.6,
+                max_join: int = 3) -> dict:
+    """Narrow ``key_sentence`` questions' gold to where ASR hears the sentence.
+
+    Questions matched with token F1 >= ``min_f1`` get ``gold_unit`` "sentence"
+    and keep their old span as ``recording_span``; the rest keep span and unit.
+    Every question records ``align_f1``. Audio is referenced in place (paths
+    relative to ``out_dir``). A transcript whose units carry ``sentences``
+    (SPIRAL: one unit per ~87 s source recording) is rewritten with one timed
+    unit per sentence, so that window text is right; other transcripts are
+    referenced in place.
+    """
+    from lsr.longaudio.align import align_sentence, align_sentences
+
+    src, out_dir = _Source(src_dir), Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def rel(path: str) -> str:
+        return os.path.relpath(src.dir / path, out_dir)
+
+    recordings, sentence_f1 = [], []
+    for rec in src.recordings.values():
+        r = {**rec, "audio": rel(rec["audio"])}
+        units = src.transcript(rec["recording_id"]) if rec.get("transcript") else []
+        if any("sentences" in u for u in units):
+            # SPIRAL keeps one transcript unit per source recording (~87 s), so a window
+            # would get a whole recording's text or none: time every sentence instead.
+            timed = []
+            for u in units:
+                if "sentences" not in u:
+                    timed.append(u)
+                    continue
+                spans = align_sentences(u["sentences"], chunks.get(rec["recording_id"], []),
+                                        u["start_s"], u["end_s"], max_join)
+                sentence_f1 += [f for _, _, f in spans]
+                timed += [{"start_s": a, "end_s": b, "text": t, "piece_id": u.get("piece_id"),
+                           "align_f1": round(f, 4)}
+                          for t, (a, b, f) in zip(u["sentences"], spans)]
+            write_jsonl(out_dir / "transcripts" / f"{rec['recording_id']}.jsonl", timed)
+            r["transcript"] = f"transcripts/{rec['recording_id']}.jsonl"
+        elif rec.get("transcript"):
+            r["transcript"] = rel(rec["transcript"])
+        if rec.get("pieces"):
+            r["pieces"] = [{**pc, "audio": rel(pc["audio"])} if pc.get("audio") else dict(pc)
+                           for pc in rec["pieces"]]
+        recordings.append(r)
+    questions, scores = [], []
+    for q in src.questions:
+        q = dict(q)
+        if q.get("key_sentence"):
+            found = align_sentence(q["key_sentence"], chunks.get(q["recording_id"], []),
+                                   q["gold_start_s"], q["gold_end_s"], max_join)
+            q["align_f1"] = round(found[2], 4) if found else 0.0
+            scores.append(q["align_f1"])
+            if found and found[2] >= min_f1:
+                q["recording_span"] = [q["gold_start_s"], q["gold_end_s"]]
+                q.update(gold_start_s=found[0], gold_end_s=found[1], gold_unit="sentence")
+        questions.append(q)
+    write_jsonl(out_dir / "recordings.jsonl", recordings)
+    write_jsonl(out_dir / "questions.jsonl", questions)
+    aligned = [q for q in questions if q.get("recording_span")]
+    return {
+        "recordings": len(recordings), "questions": len(questions),
+        "aligned": len(aligned), "min_f1": min_f1,
+        "align_f1_median": float(np.median(scores)) if scores else None,
+        "aligned_span_s_median": float(np.median([q["gold_end_s"] - q["gold_start_s"]
+                                                  for q in aligned])) if aligned else None,
+        "transcript_sentences_timed": len(sentence_f1),
+        "transcript_sentence_f1_median": float(np.median(sentence_f1)) if sentence_f1 else None,
+        "transcript_sentences_unmatched": int(sum(f < 0.3 for f in sentence_f1)),
+    }

@@ -21,6 +21,11 @@ class SentenceEncoder:
         self.model = SentenceTransformer(model, device=device)
         self.query_prefix = query_prefix
         self.batch_size = batch_size
+        from lsr.obs import current, freeze
+
+        current().model("text", freeze(self.model), model_id=model, device=device,
+                        arch=f"sentence encoder -> L2, {self.dim}-d; query prefix "
+                        f"{query_prefix!r}")
 
     @property
     def dim(self) -> int:

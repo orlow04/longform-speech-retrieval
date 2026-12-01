@@ -8,7 +8,8 @@ cannot tell them apart except by what the data itself contains:
 <build_dir>/
   recordings.jsonl   {"recording_id", "audio", "duration_s", "kind", "source",
                       "transcript"?, "pieces"?}
-  questions.jsonl    {"query_id", "recording_id", "text", "gold_start_s", "gold_end_s"}
+  questions.jsonl    {"query_id", "recording_id", "text", "gold_start_s", "gold_end_s",
+                      "answers"?}
   transcripts/<recording_id>.jsonl   {"start_s", "end_s", "text"}   time-aligned
 ```
 
@@ -18,6 +19,9 @@ cannot tell them apart except by what the data itself contains:
 - ``pieces`` lists the clips a concatenated recording was assembled from, with
   their spans, so variants (shuffled, smoothed, spliced) can re-assemble them.
 - ``transcript`` is optional; with it, the clean-text ceiling works on windows.
+- ``answers`` is optional: reference answers for end-to-end scoring
+  (``scripts/run_rag.py``). Without it, the gold span's transcript is the
+  reference.
 - Paths are relative to the build directory.
 """
 
@@ -37,6 +41,27 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
                           encoding="utf-8")
+
+
+def annotate_questions(build_dir: Path, fields: dict[str, dict]) -> int:
+    """Add ``fields[query_id]`` to an existing build's questions, only where missing.
+
+    For references added after a build was made (answers, choices), without
+    rebuilding its audio. Returns how many questions changed; the file is
+    replaced atomically.
+    """
+    path = Path(build_dir) / "questions.jsonl"
+    rows, changed = read_jsonl(path), 0
+    for r in rows:
+        new = {k: v for k, v in fields.get(r["query_id"], {}).items() if k not in r}
+        if new:
+            r.update(new)
+            changed += 1
+    if changed:
+        tmp = path.with_suffix(".jsonl.tmp")
+        write_jsonl(tmp, rows)
+        tmp.replace(path)
+    return changed
 
 
 @dataclass

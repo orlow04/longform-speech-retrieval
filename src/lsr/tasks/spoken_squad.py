@@ -166,6 +166,21 @@ def use_original_text(paragraphs: list[Paragraph], text_json: Path) -> None:
         para.answer_starts = {qid: answers[qid] for qid, _ in para.questions if qid in answers}
 
 
+def squad_answers(text_json: Path) -> dict[str, list[str]]:
+    """Question id -> every annotator answer text in SQuAD v1.1, deduplicated, in order."""
+    out: dict[str, list[str]] = {}
+    for article in json.loads(Path(text_json).read_text(encoding="utf-8"))["data"]:
+        for para in article["paragraphs"]:
+            for qa in para["qas"]:
+                seen: list[str] = []
+                for ans in qa.get("answers", []):
+                    t = " ".join(ans["text"].split())
+                    if t and t not in seen:
+                        seen.append(t)
+                out[qa["id"]] = seen
+    return out
+
+
 def build_spoken_squad(
     json_path: Path, wav_dir: Path, out_dir: Path, articles: list[int] | None = None,
     text_json: Path | None = None,
@@ -260,6 +275,10 @@ def build_spoken_squad(
             "pieces": [{"piece_id": p.id, "audio": f"audio/paragraphs/{p.id}.wav",
                         "start_s": s, "end_s": e} for p, (s, e) in zip(paras, spans)],
         })
+    if text_json is not None:
+        answers = squad_answers(text_json)
+        for row in questions:
+            row["answers"] = answers.get(row["query_id"], [])
     write_jsonl(out_dir / "recordings.jsonl", recordings)
     write_jsonl(out_dir / "questions.jsonl", questions)
 

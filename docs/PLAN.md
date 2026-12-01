@@ -334,7 +334,15 @@ Each run also writes `runs/<stamp>_duration_pilot_gold.json` (the gold
 document of every query in every condition), which is what the article split
 and the within-article numbers above were computed from.
 
-**Max-sim arm (2026-11-30; implemented, to run on the 4090).** Three arms
+**Max-sim arm (2026-11-30; run on the 4090 the same day, results in
+[PILOT.md](PILOT.md), "Max-sim versus mean pooling").** In short: end-aligned
+max-sim beats CLASP mean pooling up to 1 min (+7 points, pool 73) and loses
+beyond (−4.6 at 30 min); the padded last chunk costs 3.5–11 points everywhere
+and flips the paragraph-level comparison against max-sim, which bears on
+ParaSpeechRAG's chunked result; on text, max-sim beats mean at every duration
+(+50 points on SPIRAL at 30 min), and in the full pool its duration effect
+vanishes (0.591 / 0.592 / 0.598), so what remains is pool content, not
+representation. Three arms
 added to `scripts/run_duration_pilot.py`, alongside the mean arms, on the same
 cached features:
 
@@ -376,10 +384,145 @@ too small a pool to read, the box run decides), fixed-pool Hits@1:
 | 5 min | 0.451 | 0.452 | 0.466 | 0.777 | 0.854 |
 | 30 min | 0.350 | 0.339 | 0.420 | 0.755 | 0.817 |
 
-Next: the max-sim run on both datasets; a stronger audio encoder on the same
-conditions (stage 2 baselines), screened first at the shortest duration; a
-fixed-size within-article pool; a native long-audio control (CORAAL cut to
-the same durations).
+Next: stage 2, below.
+
+### Stage 2: three encoders end to end, native vs. assembled (set 2026-11-30)
+
+**Two questions, one set of runs.**
+
+- *Screening.* Do SENSE, LCO-Embedding-Omni-3B and Ovis-Omni-Embedding-3B
+  (the Notion plan's stage 2 baselines) clear CLASP's floor on text question →
+  long audio, and how much of that survives into the answer, not just the
+  ranking?
+- *Dataset.* Would a new dataset of natively long recordings tell us something
+  that concatenated short-clip datasets do not? Operationally: at equal length,
+  do native and assembled recordings agree on the ranking of systems, the
+  effect of length, where end-to-end errors come from (retrieval or
+  generation), and which shortcuts are open? If they agree, assembly is a
+  cheap, valid proxy. If they do not, the benchmark needs native data, and
+  CORAAL-QA's limits (interview-generic questions, one dialect, spans but no
+  answer texts) argue for building it.
+
+**Protocol: "find it in this recording, then answer", identical for every
+dataset.**
+
+- Each question is searched in a *haystack*: a crop of its own recording of
+  length L (5 and 30 min, plus the whole recording), holding the whole gold
+  span at a seeded, uniformly drawn position, with crop edges on the window grid
+  (`lsr.longaudio.haystack`). L is the controlled variable. Native and assembled
+  recordings are compared at equal L, and questions whose recording is shorter
+  than L are dropped at that L and counted.
+- Windows of 30 s every 15 s are both the retrieval unit and the generator's
+  context unit. Gold is sentence-scale everywhere: Spoken-SQuAD's answer
+  sentence, CORAAL-QA's labelled span (~8 s), and SPIRAL's key sentence, timed
+  by aligning Whisper's segments to its text (`asr_aligned` build;
+  `lsr.longaudio.align`). SPIRAL's own annotations give only the sentence index,
+  so the gold would otherwise be the whole ~87 s recording.
+- Retrieval arms (`scripts/run_longaudio.py`): random, cue_only, BM25 / BGE
+  on gold text and on Whisper text (the cascade), and the embedders on the
+  window audio (`lsr.backends.embedders`).
+- End to end (`scripts/run_rag.py`): one generator, Voxtral-Mini-3B (Apache-2.0;
+  takes up to 40 min of audio in one prompt), answers a seeded sample of 300
+  questions per dataset, the same questions under every condition:
+  `closed_book` (no audio: what the model already knows), `oracle_audio` /
+  `oracle_text` (the gold window: the generation ceiling), `full_audio` (the
+  whole haystack, no retrieval), `rag_audio:<arm>` (top-3 windows, merged, in
+  time order), `rag_text:dense_asr` (the cascade). A judge LLM
+  (Qwen2.5-7B-Instruct, P(yes) from the logits) grades every answer against the
+  dataset's answers (Spoken-SQuAD annotators, SPIRAL's correct choice), or
+  against the gold span's transcript where there are none (CORAAL-QA). SQuAD EM
+  / F1 are kept as a check on the judge.
+
+**Decision rule, fixed before the runs.** A native dataset is needed if, at
+matched L, any assembled build disagrees with CORAAL-QA on any of:
+
+1. the ranking of retrievers by end-to-end accuracy (Kendall τ < 0.6 over the
+   six `rag_audio` arms, or a different best arm with disjoint intervals);
+2. the effect of length on the audio arms: the change in Hits@1 from 5 to
+   30 min differs in sign, or by more than 2x with disjoint intervals;
+3. where errors come from: the share of wrong answers whose top-3 held the gold
+   window differs by more than 15 points;
+4. shortcuts: closed-book accuracy above 15% on an assembled build (SQuAD's
+   Wikipedia facts may already be in the generator), or a much larger
+   BM25-over-audio gap, i.e. the questions copy the passage's words.
+
+Caveat: CORAAL-QA differs from both assembled sets in more than nativeness
+(spontaneous, conversational, African American Language, while the others are
+TTS). The variants (shuffled, smoothed, spliced) and a later build assembled
+*from* CORAAL clips separate assembly from speech style. If the rule fires on
+style alone, that is a reason for a new native dataset with read and
+spontaneous parts, not against one.
+
+**What each encoder takes, from the released configs** (details in
+`lsr.backends.embedders`): SENSE is w2v-BERT 2.0 with attention pooling,
+trained to land on BAAI/bge-m3's embedding of the transcript (so text queries
+use bge-m3). It was trained on Common Voice clips and pools without a padding
+mask. LCO and Ovis are both Qwen2.5-Omni-3B thinkers, last-token pooled; their
+processor pads or truncates audio to 300 s, so 5 min is the most either embeds
+in one pass, and longer input raises instead of being cut. LCO's prompt is
+published ("Summarize the above audio in one word:"). Ovis's is not, so its
+format is chosen on LibriSpeech dev-clean (`scripts/check_embedders.py`),
+which no test set uses.
+
+**Checked on the Mac before the box run (2026-11-30).**
+
+- SENSE, real weights: LibriSpeech dev-clean transcript → utterance, 200
+  utterances, Hits@1 1.000 (gold cosine 0.91, best negative 0.60).
+- LCO / Ovis code path, on a tiny random Qwen2.5-Omni thinker with LCO's real
+  processor: prompts identical to LCO's released template, and batched vectors
+  equal to one-at-a-time ones (left padding, mixed audio lengths). An
+  Ovis-layout checkpoint (full model, `thinker.` keys, `model/` subfolder) loads
+  to bit-identical vectors, and over-length audio is refused.
+- Voxtral code path, on a tiny random model with the real processor: inline
+  audio, several clips per prompt, transcript context. Each clip is padded to a
+  30 s multiple (20 s + 45 s → 1,125 audio tokens, 12.5 per second).
+  transformers 5.19 needs `mistral-common` ≥ 1.11.5 for Voxtral's tokenizer;
+  older versions silently load one with no chat template. mistral-common caps
+  numpy < 2.4, so installing the `rag` extra moves the environment from numpy
+  2.5.4 to 2.3.5. Tests pass on it.
+- Judge code path: tiny random model, real Qwen2.5 tokenizer.
+- **ASR fix.** The transformers `pipeline(chunk_length_s=30)` that
+  `WhisperASR` used returned broken timestamps on the SPIRAL sessions: segments
+  of 300–400 s and stitched repetition loops, i.e. text landing in the wrong
+  windows. The ASR arms had not been run yet, so no reported number is
+  affected. `WhisperASR` now uses Whisper's own long-form decoding (sequential
+  30 s windows, temperature fallback), batched across recordings. On the same
+  sessions: segments with a median of 5.6 s and a maximum of 10.9 s, none going
+  backwards, and 40 of 40 SPIRAL key sentences aligned (median token F1 0.95,
+  median span 11 s).
+- **SPIRAL transcript fix.** SPIRAL's transcript units were whole ~87 s source
+  recordings, so a 30 s window got a recording's entire text or none, and gold
+  text arms and `oracle_text` were wrong on SPIRAL. The `asr_aligned` build now
+  times every sentence from the Whisper segments, monotonically: 409 of 409
+  timed on the smoke build, median token F1 1.0. BM25 on clean text there went
+  from 0.68 to 0.975–1.000.
+- Qwen-Omni audio features are padded per batch (longest clip + 1 s), not to
+  300 s. On the tiny model the vectors are identical, with ~5x less log-mel
+  work.
+- The refactored runner reproduces the first results above on whole recordings
+  (CORAAL BM25 clean 0.744, Spoken-SQuAD 0.663).
+- **SENSE on real audio, Mac builds** (3 Spoken-SQuAD articles, 2 SPIRAL
+  sessions; within-haystack Hits@1 at 5 min / 30 min / whole recording;
+  `runs/20261130-182632_*`, `runs/20261130-184158_*`). These builds are too
+  small to read; the box run decides.
+
+  | Build | SENSE (audio) | BM25 (gold text) | random |
+  |---|---|---|---|
+  | Spoken-SQuAD, 3 articles (617 q.) | 0.807 / 0.667 / 0.624 | 0.812 / 0.708 / 0.663 | 0.136 / 0.021 / 0.014 |
+  | SPIRAL, 2 sessions (40 q.; 22 at 30 min) | 1.000 / 1.000 / 1.000 | 0.975 / 1.000 / 0.975 | 0.107 / 0.023 / 0.021 |
+
+  SENSE on audio is within a few points of BM25 on the gold transcript, where
+  CLASP sat at the floor. SPIRAL's questions each target one "needle" sentence,
+  and at these sizes they are easy for lexical and semantic retrieval alike.
+  That fits the pilot (BM25 0.956 at one recording) and bears on the dataset
+  question: a needle-style assembled set may not separate systems at all.
+
+**Run:** `bash scripts/run_stage2_4090.sh` (in tmux). Rough budget: CORAAL
+download (~12 GB), Whisper over ~170 h of audio, the three embedders over ~40k
+windows each, then ~17k generations and their grades. Most of a night, cached
+throughout. CLASP is left out of the arms (~6 h of features for an encoder
+already at the floor). Adding it to `arms` later costs only its own
+extraction.
 
 ## 3. Degradations
 

@@ -3,9 +3,15 @@
     uv run python scripts/build_longaudio.py --config configs/longaudio.yaml
 
 Sources first (Spoken-SQuAD, CORAAL-QA, SPIRAL), then variants derived from them
-(shuffled, smoothed, spliced), in config order. An existing build is skipped;
-delete its directory to rebuild. Each build leaves ``build.json`` with its
+(shuffled, smoothed, spliced, asr_aligned), in config order. An existing build
+is skipped, except that reference answers missing from an older Spoken-SQuAD or
+SPIRAL build are added in place (its audio and caches are kept); delete a
+build's directory to rebuild it. Each build leaves ``build.json`` with its
 config, counts and git state.
+
+``asr_aligned`` runs Whisper over its source build (cached as the source's
+``asr_<model>.jsonl``, which the ASR arms of ``run_longaudio.py`` reuse), so it
+wants the GPU.
 """
 
 from __future__ import annotations
@@ -20,8 +26,40 @@ from run_longaudio import load_config
 from lsr.store import current_manifest
 from lsr.tasks import variants
 from lsr.tasks.coraal_qa import build_coraal_qa
-from lsr.tasks.spiral import build_spiral
-from lsr.tasks.spoken_squad import build_spoken_squad
+from lsr.tasks.spiral import build_spiral, spiral_answers
+from lsr.tasks.spoken_squad import build_spoken_squad, squad_answers
+
+
+def asr_aligned(src: Path, out: Path, spec: dict) -> dict:
+    import shutil
+
+    from lsr.backends.asr import WhisperASR, asr_cache_path, read_asr_cache, transcribe_build
+    from lsr.tasks.longform import read_jsonl
+
+    recordings = {r["recording_id"]: r for r in read_jsonl(src / "recordings.jsonl")}
+    cache = asr_cache_path(src, spec["asr"])
+    chunks = read_asr_cache(cache)
+    if set(recordings) - set(chunks):
+        import torch
+
+        asr = WhisperASR(spec["asr"], device="cuda" if torch.cuda.is_available() else "cpu",
+                         batch_size=spec.get("asr_batch_size", 8))
+        chunks = transcribe_build(asr, src, recordings)
+    counts = variants.asr_aligned(src, out, chunks, min_f1=spec.get("min_f1", 0.6))
+    shutil.copyfile(cache, asr_cache_path(out, spec["asr"]))
+    return counts
+
+
+def add_references(spec: dict, out: Path) -> int:
+    """Answers (and SPIRAL's choices) for a build made before they were recorded."""
+    from lsr.tasks.longform import annotate_questions
+
+    if spec["build"] == "spoken_squad" and spec.get("text_json"):
+        answers = squad_answers(Path(spec["text_json"]))
+        return annotate_questions(out, {q: {"answers": a} for q, a in answers.items()})
+    if spec["build"] == "spiral":
+        return annotate_questions(out, spiral_answers(Path(spec["jsonl"])))
+    return 0
 
 
 def build_one(name: str, spec: dict, dirs: dict[str, Path]) -> dict:
@@ -41,6 +79,8 @@ def build_one(name: str, spec: dict, dirs: dict[str, Path]) -> dict:
         return variants.shuffled(dirs[spec["from"]], out, seed=spec.get("seed", 0))
     if kind == "smoothed":
         return variants.smoothed(dirs[spec["from"]], out)
+    if kind == "asr_aligned":
+        return asr_aligned(dirs[spec["from"]], out, spec)
     if kind == "spliced":
         return variants.spliced(dirs[spec["from"]], dirs[spec["host"]], out,
                                 pieces_per_host=spec.get("pieces_per_host", 5),
@@ -58,7 +98,9 @@ def main() -> None:
         if spec["build"] == "alias":
             continue
         if (out / "recordings.jsonl").exists():
-            print(f"[{name}] exists, skipped")
+            added = add_references(spec, out)
+            print(f"[{name}] exists, skipped"
+                  + (f"; reference answers added to {added} questions" if added else ""))
             continue
         missing = [d for d in (spec.get("from"), spec.get("host")) if d and
                    not (dirs[d] / "recordings.jsonl").exists()]
