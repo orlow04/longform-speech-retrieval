@@ -15,10 +15,19 @@ metric core:
     <embedder>   a speech-text embedder on the window's audio, one vector per
                  window; any key of the config's ``embedders`` (SENSE, LCO,
                  Ovis, CLASP: lsr.backends.embedders)
+    <embedder>_text_clean, <embedder>_text_asr
+                 the same embedder's *text* side on the window's gold or
+                 Whisper transcript, with the same question vectors: the
+                 modality control (audio vs. transcript, model held fixed)
 
 Builds marked ``score: false`` are skipped (sources kept only to derive another
-build). Pools: within-recording always; the archive only where the task says it is
-well-posed, and only on whole recordings. ``haystacks`` (seconds; null = the
+build). A build with ``filler: other`` is the assembled control of a native
+build in the same directory: each question's haystack keeps a short gold block
+of its own recording and fills the rest with blocks from other speakers'
+recordings (``lsr.longaudio.haystack.build_cross_haystacks``), so the window
+embeddings are shared with the native build. Pools: within-recording always;
+the archive only where the task says it is well-posed, and only on whole
+recordings. ``haystacks`` (seconds; null = the
 whole recording) restricts each question to a crop of its own recording of that
 length holding the gold span (``lsr.longaudio.haystack``). Native and
 concatenated builds are compared at equal length, and a question whose
@@ -58,7 +67,12 @@ from lsr.audio import read_wav
 from lsr.eval import bootstrap_ci, compute_metrics, ranks_from_scores
 from lsr.longaudio import FixedWindowSegmenter
 from lsr.longaudio.diagnostics import boundary_cues, window_cue_strength
-from lsr.longaudio.haystack import build_haystacks, rank_in_haystacks
+from lsr.longaudio.haystack import (
+    build_cross_haystacks,
+    build_haystacks,
+    rank_in_haystacks,
+    speaker_of,
+)
 from lsr.retrievers.base import score_dense
 from lsr.retrievers.bm25 import bm25_scores, tokenize
 from lsr.store import current_manifest, write_embeddings, write_run
@@ -106,8 +120,31 @@ def score_all(task, scores, qids, dids, hay, seed) -> tuple[dict, dict]:
             idx = [i for i, q in enumerate(kept) if task.question_rows[q].get("origin") == o]
             out[f"within_{o}"] = metrics_for(ranks[idx], seed)
     per_query = {"query_ids": kept, "rank": ranks.tolist(), "topk": topk,
-                 "crop": [list(hay.crop[q]) for q in kept], "haystack": hay.label}
+                 "crop": [list(hay.crop[q]) for q in kept], "haystack": hay.label,
+                 "filler": hay.filler}
+    if hay.pieces:
+        per_query["pieces"] = [[list(p) for p in hay.pieces[q]] for q in kept]
     return out, per_query
+
+
+def make_haystacks(task, bcfg: dict, dids: list[str], lengths: list, seed: int, hop: float):
+    """Native crops, or with ``filler: other`` the assembled control (other speakers' blocks)."""
+    if bcfg.get("filler", "own") == "own":
+        return [build_haystacks(task, dids, L, seed, hop) for L in lengths]
+    if bcfg["filler"] != "other":
+        raise SystemExit(f"filler must be 'own' or 'other', not {bcfg['filler']!r}")
+    same = speaker_of if bcfg.get("filler_exclude", "speaker") == "speaker" else (lambda r: r)
+    out = []
+    for length in lengths:
+        cross = build_cross_haystacks(task, dids, length, seed, hop,
+                                      block_windows=bcfg.get("block_windows", 5),
+                                      same_source=same)
+        lost = len(build_haystacks(task, dids, length, seed, hop).cols) - len(cross.cols)
+        if lost:  # not enough other-speaker audio to fill: the pairing with native breaks
+            print(f"WARNING: {lost} questions have a native {cross.label} haystack but no "
+                  "assembled one (too little audio from other speakers to fill it)")
+        out.append(cross)
+    return out
 
 
 def diagnostics(task: LongAudioTask, max_recordings: int) -> dict:
@@ -214,34 +251,142 @@ def embed_builds(cfg: dict, arm: str, device: str) -> None:
                 "embed", arm, f"{build_name}: {n_windows} new windows ({len(every)} in all) of "
                 f"{seg.window_s:g} s @ 16 kHz", every, op="audio tower -> pooled -> L2",
                 seconds=time.perf_counter() - t0, device=device)
-        qpath = _query_cache(build_dir, arm, h)
-        have = _read_query_cache(qpath)
-        questions = [q for q in read_jsonl(build_dir / "questions.jsonl")
-                     if q["query_id"] not in have]
-        if not questions and have:
-            obs.current().step("embed", arm, f"{build_name}: {len(have)} questions (text, "
-                               "cached)", np.stack(list(have.values())), op="text tower -> L2",
-                               cached=True)
-        if questions:
-            emb = emb or load_embedder(arm, spec, device)
-            t0 = time.perf_counter()
-            vecs = emb.embed_text([q["text"] for q in questions])
-            obs.current().step("embed", arm, f"{build_name}: {len(vecs)} questions (text)", vecs,
-                               op="text tower -> L2", seconds=time.perf_counter() - t0)
-            have.update(zip([q["query_id"] for q in questions], vecs))
-            qpath.parent.mkdir(parents=True, exist_ok=True)
-            ids = list(have)
-            np.savez(qpath, ids=np.array(ids), emb=np.stack([have[i] for i in ids]))
-    if emb is not None:
-        del emb
-        gc.collect()
-        try:
-            import torch
+        emb = ensure_question_cache(arm, spec, build_name, build_dir, emb, device)
+    _free(emb)
 
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except ImportError:
-            pass
+
+def _free(model) -> None:
+    if model is None:
+        return
+    del model
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
+def ensure_question_cache(arm: str, spec: dict, build_name: str, build_dir: Path, emb,
+                          device: str):
+    """Embed the build's questions not yet cached (query side); returns the loaded model."""
+    from lsr.backends.embedders import load_embedder, spec_hash
+
+    qpath = _query_cache(build_dir, arm, spec_hash(spec))
+    have = _read_query_cache(qpath)
+    questions = [q for q in read_jsonl(build_dir / "questions.jsonl")
+                 if q["query_id"] not in have]
+    if not questions and have:
+        obs.current().step("embed", arm, f"{build_name}: {len(have)} questions (text, "
+                           "cached)", np.stack(list(have.values())), op="text tower -> L2",
+                           cached=True)
+    if questions:
+        emb = emb or load_embedder(arm, spec, device)
+        t0 = time.perf_counter()
+        vecs = emb.embed_text([q["text"] for q in questions])
+        obs.current().step("embed", arm, f"{build_name}: {len(vecs)} questions (text)", vecs,
+                           op="text tower -> L2", seconds=time.perf_counter() - t0)
+        have.update(zip([q["query_id"] for q in questions], vecs))
+        qpath.parent.mkdir(parents=True, exist_ok=True)
+        ids = list(have)
+        np.savez(qpath, ids=np.array(ids), emb=np.stack([have[i] for i in ids]))
+    return emb
+
+
+# ------------------------------------------------- embedder text side (modality control)
+
+TEXT_KINDS = ("clean", "asr")
+
+
+def text_arm(arm: str, embedders: dict) -> tuple[str, str] | None:
+    """``lco_text_asr`` -> ("lco", "asr"): an embedder's text side on window transcripts."""
+    for kind in TEXT_KINDS:
+        base = arm.removesuffix(f"_text_{kind}")
+        if base != arm and base in embedders:
+            return base, kind
+    return None
+
+
+def _text_cache(build_dir: Path, name: str, h: str, seg, kind: str) -> Path:
+    return build_dir / "cache" / f"temb_{name}_{h}_{seg.name}_{kind}.npz"
+
+
+def window_texts(task, docs, kind: str, chunks) -> list[str]:
+    """Each window's gold transcript (``clean``) or Whisper transcript (``asr``)."""
+    if kind == "clean":
+        return [task.transcript_in_span(task.document_group[d.id], d.start_s, d.end_s)
+                for d in docs]
+    from lsr.backends.asr import text_in_span
+
+    return [text_in_span(chunks[task.document_group[d.id]], d.start_s, d.end_s) for d in docs]
+
+
+def embed_documents_as_text(emb, texts: list[str]) -> np.ndarray:
+    """Document-side text vectors: no query instruction, where the embedder has one."""
+    import inspect
+
+    if "as_query" in inspect.signature(emb.embed_text).parameters:
+        return emb.embed_text(texts, as_query=False)
+    return emb.embed_text(texts)
+
+
+def embed_window_texts(cfg: dict, name: str, kinds: set[str], device: str, asr) -> None:
+    """Fill one embedder's transcript-side window caches (and question cache), then free it."""
+    from lsr.backends.embedders import load_embedder, spec_hash
+
+    spec, emb = cfg["embedders"][name], None
+    h = spec_hash(spec)
+    for build_name, bcfg in cfg["builds"].items():
+        build_dir = Path(bcfg["dir"])
+        if bcfg.get("score", True) is False or not (build_dir / "recordings.jsonl").exists():
+            continue
+        for wcfg in cfg["windows"]:
+            seg = FixedWindowSegmenter(**wcfg)
+            task = LongAudioTask(build_dir, seg, min_overlap_s=cfg["min_overlap_s"])
+            docs = list(task.documents())
+            dids = [d.id for d in docs]
+            for kind in sorted(kinds):
+                path = _text_cache(build_dir, name, h, seg, kind)
+                if path.exists() and np.load(path)["ids"].tolist() == dids:
+                    obs.current().step("embed", f"{name}_text_{kind}", f"{build_name}: "
+                                       f"{len(dids)} window transcripts (cached)",
+                                       np.load(path)["emb"], op="text tower, document side -> L2",
+                                       cached=True)
+                    continue
+                if kind == "clean" and not task.has_transcripts():
+                    continue
+                chunks = None
+                if kind == "asr":
+                    from lsr.backends.asr import transcribe_build
+
+                    chunks = transcribe_build(asr, build_dir, task.recordings)
+                texts = window_texts(task, docs, kind, chunks)
+                emb = emb or load_embedder(name, spec, device)
+                t0 = time.perf_counter()
+                vecs = embed_documents_as_text(emb, texts).astype(np.float32)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                np.savez(path, ids=np.array(dids), emb=vecs)
+                obs.current().step("embed", f"{name}_text_{kind}", f"{build_name}: {len(texts)} "
+                                   f"window transcripts ({kind})", vecs,
+                                   op="text tower, document side -> L2",
+                                   seconds=time.perf_counter() - t0, device=device)
+        emb = ensure_question_cache(name, spec, build_name, build_dir, emb, device)
+    _free(emb)
+
+
+def text_side_vectors(cfg, name: str, kind: str, task, seg, qids, dids
+                      ) -> tuple[np.ndarray, np.ndarray]:
+    from lsr.backends.embedders import spec_hash
+
+    h = spec_hash(cfg["embedders"][name])
+    z = np.load(_text_cache(task.build_dir, name, h, seg, kind))
+    if z["ids"].tolist() != dids:
+        raise ValueError(f"{name}_text_{kind}: cached windows differ from the task's; delete "
+                         f"{_text_cache(task.build_dir, name, h, seg, kind)} and rerun")
+    have = _read_query_cache(_query_cache(task.build_dir, name, h))
+    return np.stack([have[q] for q in qids]).astype(np.float32), z["emb"].astype(np.float32)
 
 
 def resolve_auto_formats(embedders: dict) -> None:
@@ -286,7 +431,8 @@ def main() -> None:
     cfg["_hash"] = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:12]
     seed, arms = cfg["seed"], cfg["arms"]
     haystacks = cfg.get("haystacks", [None])
-    unknown = [a for a in arms if a not in embedders and a not in
+    text_arms = {a: text_arm(a, embedders) for a in arms if text_arm(a, embedders)}
+    unknown = [a for a in arms if a not in embedders and a not in text_arms and a not in
                {"random", "cue_only", "bm25_clean", "dense_clean", "bm25_asr", "dense_asr"}]
     if unknown:
         raise SystemExit(f"unknown arms {unknown}: not built in and not under `embedders`")
@@ -295,7 +441,7 @@ def main() -> None:
 
     enc = asr = None
     device = "cpu"
-    if (GPU_ARMS | set(embedders)) & set(arms):
+    if (GPU_ARMS | set(embedders)) & set(arms) or text_arms:
         import torch
 
         device = ("cuda" if torch.cuda.is_available()
@@ -305,18 +451,25 @@ def main() -> None:
         print(f"[embed] {arm} on {device}", flush=True)
         embed_builds(cfg, arm, device)
         print(f"[embed] {arm} done in {time.perf_counter() - t0:.0f}s", flush=True)
-    if GPU_ARMS & set(arms):
-        text_device = device if device == "cuda" else "cpu"  # as before: no MPS for these
-        if {"dense_clean", "dense_asr"} & set(arms):
-            from lsr.backends.text import SentenceEncoder
+    text_device = device if device == "cuda" else "cpu"  # as before: no MPS for these
+    if any(a.endswith("_asr") for a in arms):
+        from lsr.backends.asr import WhisperASR
 
-            enc = SentenceEncoder(cfg["text_encoder"], device=text_device,
-                                  query_prefix=cfg.get("query_prefix", ""))
-        if {"bm25_asr", "dense_asr"} & set(arms):
-            from lsr.backends.asr import WhisperASR
+        asr = WhisperASR(cfg["asr"], device=text_device, batch_size=cfg.get("asr_batch_size", 8))
+    by_embedder: dict[str, set[str]] = {}
+    for name, kind in text_arms.values():
+        by_embedder.setdefault(name, set()).add(kind)
+    for name, kinds in by_embedder.items():
+        t0 = time.perf_counter()
+        print(f"[embed] {name}, text side on {'+'.join(sorted(kinds))} transcripts", flush=True)
+        embed_window_texts(cfg, name, kinds, device, asr)
+        print(f"[embed] {name} text side done in {time.perf_counter() - t0:.0f}s", flush=True)
+    if {"dense_clean", "dense_asr"} & set(arms):
+        from lsr.backends.text import SentenceEncoder
 
-            asr = WhisperASR(cfg["asr"], device=text_device,
-                             batch_size=cfg.get("asr_batch_size", 8))
+        enc = SentenceEncoder(cfg["text_encoder"], device=text_device,
+                              query_prefix=cfg.get("query_prefix", ""))
+    shared: dict[tuple, object] = {}  # per build directory: diagnostics, cue strengths
 
     summary = []
     for build_name, bcfg in cfg["builds"].items():
@@ -342,12 +495,18 @@ def main() -> None:
             qids, qtext = [q.id for q in queries], [q.text for q in queries]
             docs = list(task.documents())
             dids = [d.id for d in docs]
-            hays = [build_haystacks(task, dids, L, seed, seg.hop) for L in haystacks]
+            hays = make_haystacks(task, bcfg, dids, haystacks, seed, seg.hop)
+            filler = bcfg.get("filler", "own")
             print(f"[{build_name} | {seg.name}] {len(qids)} questions, {len(dids)} windows, "
-                  f"archive {'valid' if task.archive_valid else 'not well-posed'}; "
+                  f"archive {'valid' if task.archive_valid else 'not well-posed'}"
+                  f"{', filler from other recordings' if filler == 'other' else ''}; "
                   + ", ".join(f"{h.label}: {len(h.cols)} questions" for h in hays))
-            diag = diagnostics(task, cfg.get("diagnostic_recordings", 50)) \
-                if wcfg is cfg["windows"][0] else None
+            diag = None
+            if wcfg is cfg["windows"][0]:
+                key = ("diag", str(build_dir.resolve()), seg.name)
+                if key not in shared:
+                    shared[key] = diagnostics(task, cfg.get("diagnostic_recordings", 50))
+                diag = shared[key]
             trace.datum(f"{build_name} | {seg.name}", recordings=len(task.recordings),
                         hours=round(sum(r["duration_s"] for r in task.recordings.values())
                                     / 3600, 1),
@@ -385,13 +544,21 @@ def main() -> None:
                 if arm == "random":  # the first of 20 seeded permutations; the rest below
                     scores = np.random.default_rng(seed).random((len(qids), len(dids)))
                 elif arm == "cue_only":
-                    col = np.zeros(len(dids))
-                    for rid, rec in task.recordings.items():
-                        idx = [j for j, d in enumerate(docs) if task.document_group[d.id] == rid]
-                        x, rate = read_wav(build_dir / rec["audio"])
-                        col[idx] = window_cue_strength(
-                            x, rate, [(docs[j].start_s, docs[j].end_s) for j in idx])
-                    scores = np.tile(col, (len(qids), 1))
+                    key = ("cue", str(build_dir.resolve()), seg.name)
+                    if key not in shared:
+                        col = np.zeros(len(dids))
+                        for rid, rec in task.recordings.items():
+                            idx = [j for j, d in enumerate(docs)
+                                   if task.document_group[d.id] == rid]
+                            x, rate = read_wav(build_dir / rec["audio"])
+                            col[idx] = window_cue_strength(
+                                x, rate, [(docs[j].start_s, docs[j].end_s) for j in idx])
+                        shared[key] = col
+                    scores = np.tile(shared[key], (len(qids), 1))
+                elif arm in text_arms:
+                    q_emb, d_emb = text_side_vectors(cfg, *text_arms[arm], task, seg, qids, dids)
+                    scores = score_dense(q_emb, d_emb)
+                    q_emb = d_emb = None  # cached under the build; not copied into runs/
                 elif arm.startswith("bm25_"):
                     scores = bm25_scores(qtext, text_of(arm[5:]))
                 elif arm in embedders:
@@ -405,7 +572,8 @@ def main() -> None:
                                f"({arm[6:]})", d_emb, op=f"{enc.name} -> L2")
                     scores = score_dense(q_emb, d_emb)
 
-                kind = ("cosine" if arm in embedders or arm.startswith("dense_") else
+                kind = ("cosine" if arm in embedders or arm in text_arms
+                        or arm.startswith("dense_") else
                         "BM25" if arm.startswith("bm25_") else arm)
                 trace.step("score", arm, f"{build_name}: {len(qids)} questions x {len(dids)} "
                            "windows", f"[{len(qids)}, {len(dids)}] {kind} scores")

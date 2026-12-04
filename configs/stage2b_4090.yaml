@@ -1,0 +1,85 @@
+# Stage 2b on the 4090 (lab150): the three controls stage 2 left open (docs/STAGE2.md,
+# "Next"). Reuses stage 2's builds, window embeddings, question embeddings and ASR.
+#
+#   bash scripts/run_stage2b_4090.sh
+#
+# 1. Native or style? coraal_cross keeps CORAAL's speech and makes its structure that of a
+#    joined dataset: each question's haystack is a short block of its own recording plus
+#    blocks of other speakers' interviews, with as many windows as the native crop.
+# 2. Model size? <embedder>_text_<clean|asr>: each embedder's own text side over the window
+#    transcripts, with the same question vectors as its audio arm.
+# 3. Judge: prompt v2 (verdict "correct"/"incorrect", not "yes"/"no"). The box script also
+#    regrades stage 2's answers with it.
+seed: 0
+
+builds:
+  coraal_native:
+    build: coraal_qa
+    qa_dir: ${LSR_DATA}/coraal_qa
+    coraal_dir: ${LSR_DATA}/coraal
+    dir: data/builds/longaudio/coraal_native
+    rag: false                 # stage 2 generated these; the box script regrades them
+  coraal_cross:                # the assembled control: same directory, so same caches
+    build: coraal_qa
+    qa_dir: ${LSR_DATA}/coraal_qa
+    coraal_dir: ${LSR_DATA}/coraal
+    dir: data/builds/longaudio/coraal_native
+    filler: other              # haystack = gold block + blocks of other recordings
+    filler_exclude: speaker    # never the same speaker (parts of one interview share it)
+    block_windows: 5           # 5 windows of 30 s every 15 s = 90 s, like a SPIRAL recording
+    rag_sample_as: coraal_native   # the same 300 questions as stage 2's CORAAL sample
+    rag_conditions: [full_audio, rag_audio, rag_text]   # closed book and oracle: unchanged
+  squad_dev:
+    build: spoken_squad
+    json: ${LSR_DATA}/spoken_squad/spoken_test-v1.1.json
+    text_json: ${LSR_DATA}/squad/dev-v1.1.json
+    wav_dir: /timevoz/CLASP/data/datasets/spoken_squad/dev_wav
+    dir: data/builds/longaudio/squad_dev
+    gold_units: [sentence]
+    rag: false
+  spiral:
+    build: spiral
+    jsonl: ${LSR_DATA}/spiral/data.jsonl
+    wav_dir: ${LSR_DATA}/spiral/wavs
+    session_s: 3600
+    seed: 0
+    dir: data/builds/longaudio/spiral
+    score: false
+  spiral_sentence:
+    build: asr_aligned
+    from: spiral
+    asr: openai/whisper-large-v3-turbo
+    min_f1: 0.6
+    dir: data/builds/longaudio/spiral_sentence
+    gold_units: [sentence]
+    rag: false
+
+windows:
+  - {window_s: 30, hop_s: 15}
+min_overlap_s: 2.0
+haystacks: [300, 1800, null]
+
+arms: [random, cue_only, bm25_clean, dense_clean, bm25_asr, dense_asr, sense, lco, ovis,
+       sense_text_clean, sense_text_asr, lco_text_clean, lco_text_asr,
+       ovis_text_clean, ovis_text_asr]
+embedders:
+  sense: {kind: sense}
+  lco: {kind: qwen_omni, preset: lco}
+  ovis: {kind: qwen_omni, preset: ovis, format: instruct_eos}   # stage 2's check chose it
+text_encoder: BAAI/bge-base-en-v1.5
+query_prefix: "Represent this sentence for searching relevant passages: "
+asr: openai/whisper-large-v3-turbo
+asr_batch_size: 8
+diagnostic_recordings: 50
+
+rag:
+  windows: {window_s: 30, hop_s: 15}
+  haystacks: [300, 1800]
+  questions_per_build: 300
+  k: 3
+  conditions: [closed_book, oracle_audio, oracle_text, full_audio, rag_audio, rag_text]
+  rag_arms: [random, bm25_clean, dense_asr, sense, lco, ovis]
+  text_arms: [dense_asr]
+  max_audio_s: 2400
+  generator: {kind: voxtral, model: mistralai/Voxtral-Mini-3B-2507, max_new_tokens: 48}
+  judge: {model: Qwen/Qwen2.5-7B-Instruct, batch_size: 16, prompt: v2}

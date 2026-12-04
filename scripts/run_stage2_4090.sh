@@ -87,4 +87,4 @@ if [[ "$PHASE" == all || "$PHASE" == rag ]]; then
     tar czf "results/stage2_rag_$STAMP.tar.gz" "$LOG" "$rag"
     echo "send back: $(pwd)/results/stage2_rag_$STAMP.tar.gz"
 fi
-echo "  e.g. from the Mac: scp lab150:$(pwd)/results/stage2_*_$STAMP.tar.gz ~/dev/lsr/results/"
+echo "  e.g. from the Mac: scp 'lab150:$(pwd)/results/stage2_*_$STAMP.tar.gz' ~/dev/lsr/results/"

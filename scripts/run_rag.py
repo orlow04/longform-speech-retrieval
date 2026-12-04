@@ -2,7 +2,10 @@
 
     uv run --extra rag python scripts/run_rag.py --config configs/stage2_4090.yaml
         [--retrieval <stamp of a run_longaudio run>] [--resume runs/<stamp>_rag]
-        [--stage generate|judge|all] [--questions N]
+        [--stage generate|judge|all] [--questions N] [--judge-prompt v1|v2]
+    # regrade a finished run's answers with another judge prompt:
+    uv run --extra rag python scripts/run_rag.py --resume runs/<stamp>_rag --stage judge \
+        --judge-prompt v2
 
 Reads the per-query top-k windows that ``scripts/run_longaudio.py`` wrote
 (``runs/<stamp>_<build>_<windows>_<haystack>_<arm>/per_query.json``). For a
@@ -32,6 +35,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -44,7 +48,7 @@ from lsr.eval import mean_ci
 from lsr.longaudio import FixedWindowSegmenter
 from lsr.longaudio.base import overlap_s
 from lsr.longaudio.haystack import query_rng
-from lsr.rag.scoring import exact_match, f1, is_abstention, merge_spans
+from lsr.rag.scoring import exact_match, f1, is_abstention, merge_pieces, merge_spans
 from lsr.store import current_manifest
 from lsr.tasks.longform import LongAudioTask, read_jsonl
 
@@ -63,6 +67,12 @@ class Item:
     spans: list = field(default_factory=list)   # [(start_s, end_s)] of audio to deliver
     text: str | None = None                     # transcript context
     hit: bool | None = None                     # a delivered window is relevant
+    pieces: list = field(default_factory=list)  # assembled haystacks: [(recording, start, end)]
+    joined: bool = False                        # deliver the pieces as one clip (full_audio)
+
+    def seconds(self) -> float:
+        return (sum(e - s for _, s, e in self.pieces) if self.pieces
+                else sum(e - s for s, e in self.spans))
 
 
 def find_retrieval(stamp: str | None) -> str:
@@ -125,9 +135,11 @@ def build_items(cfg: dict, stamp: str, n_questions: int) -> tuple[list[Item], di
         for index, _ in per_query.values():
             eligible &= set(index)
         sample = sorted(eligible)
-        if len(sample) > n_questions:
-            pick = query_rng(seed, f"rag|{build}").choice(len(sample), n_questions, replace=False)
+        if len(sample) > n_questions:  # rag_sample_as: draw as that build does (same questions)
+            key = bcfg.get("rag_sample_as", build)
+            pick = query_rng(seed, f"rag|{key}").choice(len(sample), n_questions, replace=False)
             sample = [sample[i] for i in sorted(pick)]
+        bconds = bcfg.get("rag_conditions", conditions)
         segs = {s.id: s for ss in task.segments.values() for s in ss}
         qrels = task.qrels()
         chunks = None
@@ -147,14 +159,14 @@ def build_items(cfg: dict, stamp: str, n_questions: int) -> tuple[list[Item], di
                 return Item(f"{build}|{q}|{condition}|{arm}|{label}", build, q, condition, arm,
                             label, **kw)
 
-            if "closed_book" in conditions:
+            if "closed_book" in bconds:
                 items.append(item("closed_book"))
             oracle = max(task.segments[rid], key=lambda s: (overlap_s(s.start_s, s.end_s, g0, g1),
                                                             -s.start_s))
-            if "oracle_audio" in conditions:
+            if "oracle_audio" in bconds:
                 items.append(item("oracle_audio", spans=[(oracle.start_s, oracle.end_s)],
                                   hit=True))
-            if "oracle_text" in conditions and task.has_transcripts():
+            if "oracle_text" in bconds and task.has_transcripts():
                 items.append(item("oracle_text", hit=True,
                                   text=task.transcript_in_span(rid, oracle.start_s, oracle.end_s)))
             for label in labels:
@@ -162,20 +174,34 @@ def build_items(cfg: dict, stamp: str, n_questions: int) -> tuple[list[Item], di
                     index, d = per_query[label, arm]
                     i = index[q]
                     top = d["topk"][i][:k]
-                    spans = merge_spans([(segs[w].start_s, segs[w].end_s) for w in top])
                     hit = any(w in qrels[q] for w in top)
-                    if "rag_audio" in conditions and arm in rag_arms:
-                        items.append(item("rag_audio", arm, label, spans=spans, hit=hit))
-                    if "rag_text" in conditions and arm in text_arms:
+                    if d.get("pieces"):  # assembled haystack: windows from several recordings
+                        pieces = merge_pieces([(task.document_group[w], segs[w].start_s,
+                                                segs[w].end_s) for w in top],
+                                              [tuple(p) for p in d["pieces"][i]])
+                        spans, where = [], pieces
+                    else:
+                        spans = merge_spans([(segs[w].start_s, segs[w].end_s) for w in top])
+                        pieces, where = [], [(rid, s, e) for s, e in spans]
+                    if "rag_audio" in bconds and arm in rag_arms:
+                        items.append(item("rag_audio", arm, label, spans=spans, pieces=pieces,
+                                          hit=hit))
+                    if "rag_text" in bconds and arm in text_arms:
                         from lsr.backends.asr import text_in_span
 
-                        text = "\n[...]\n".join(text_in_span(chunks[rid], s, e) for s, e in spans)
+                        text = "\n[...]\n".join(text_in_span(chunks[r], s, e) for r, s, e in where)
                         items.append(item("rag_text", arm, label, text=text, hit=hit))
-                if "full_audio" in conditions:  # the crop is the same for every arm
+                if "full_audio" in bconds:  # the haystack is the same for every arm
                     index, d = per_query[label, arms[0]]
-                    c0, c1 = d["crop"][index[q]]
-                    if c1 - c0 <= max_audio:
-                        items.append(item("full_audio", "-", label, spans=[(c0, c1)]))
+                    if d.get("pieces"):
+                        pieces = [tuple(p) for p in d["pieces"][index[q]]]
+                        if sum(e - s for _, s, e in pieces) <= max_audio:
+                            items.append(item("full_audio", "-", label, pieces=pieces,
+                                              joined=True))
+                    else:
+                        c0, c1 = d["crop"][index[q]]
+                        if c1 - c0 <= max_audio:
+                            items.append(item("full_audio", "-", label, spans=[(c0, c1)]))
     return items, ctx
 
 
@@ -189,7 +215,7 @@ def generate(items: list[Item], ctx: dict, cfg: dict, out_dir: Path, device: str
     print(f"[generate] {len(todo)} of {len(items)} items to do")
     by_cond: dict[str, list[float]] = {}
     for it in items:
-        by_cond.setdefault(it.condition, []).append(sum(e - s for s, e in it.spans))
+        by_cond.setdefault(it.condition, []).append(it.seconds())
     for cond, secs in sorted(by_cond.items()):
         obs.current().step("context", cond, f"{len(secs)} items",
                            f"audio delivered: mean {np.mean(secs):.0f} s, max {max(secs):.0f} s",
@@ -201,8 +227,11 @@ def generate(items: list[Item], ctx: dict, cfg: dict, out_dir: Path, device: str
     t_start = time.perf_counter()
     for n, it in enumerate(todo, 1):
         task = ctx[it.build]["task"]
-        rec = task.recordings[task.query_group[it.query_id]]
-        audio = [load_16k(str(ctx[it.build]["dir"] / rec["audio"]), s, e) for s, e in it.spans]
+        where = it.pieces or [(task.query_group[it.query_id], s, e) for s, e in it.spans]
+        audio = [load_16k(str(ctx[it.build]["dir"] / task.recordings[r]["audio"]), s, e)
+                 for r, s, e in where]
+        if it.joined and audio:  # an assembled haystack is one recording to the listener
+            audio = [np.concatenate(audio)]
         t0 = time.perf_counter()
         answer = gen.answer(task.question_rows[it.query_id]["text"], audio or None, it.text)
         row = {**asdict(it), "answer": answer, "generator": gen.name,
@@ -231,11 +260,76 @@ def references(task, qid: str) -> tuple[list[str] | None, str | None]:
     return None, None
 
 
+YES_NO = re.compile(r"^(is|are|was|were|do|does|did|has|have|had|can|could|will|would|should|"
+                    r"am)\b", re.I)
+
+
+def judge_version(cfg: dict) -> str:
+    return cfg["rag"]["judge"].get("prompt", "v1")
+
+
+def graded_path(out_dir: Path, version: str, stem: str = "grades") -> Path:
+    """``grades.jsonl`` for prompt v1 (the first runs), ``grades_v2.jsonl`` etc. after."""
+    return out_dir / (f"{stem}.jsonl" if version == "v1" else f"{stem}_{version}.jsonl")
+
+
+def judge_checks(ctx: dict, answers: list[dict], j, versions: list[str]) -> dict:
+    """Checks of the judge that need no human labels, per build and prompt version.
+
+    - yes/no questions: grade "Yes" and "No" as candidates. Against one
+      reference, at most one can be right; ``both_judged_correct`` counts the
+      impossible case, ``exactly_one`` the expected one (a nuanced reference
+      can make both wrong).
+    - where the dataset has answers: its first answer as the candidate (should
+      be correct), and another question's answer (should be incorrect).
+    """
+    from lsr.rag.judge import judge_prompt
+
+    out = {}
+    for build in sorted({a["build"] for a in answers}):
+        task = ctx[build]["task"]
+        qids = sorted({a["query_id"] for a in answers if a["build"] == build})
+        refs = {q: references(task, q) for q in qids}
+        cases = []
+        for q in qids:
+            if refs[q] != (None, None) and YES_NO.match(task.question_rows[q]["text"].strip()):
+                cases += [("yes", q, "Yes"), ("no", q, "No")]
+        with_answers = [q for q in qids if refs[q][0]]
+        for n, q in enumerate(with_answers):
+            cases.append(("reference", q, refs[q][0][0]))
+            other = with_answers[(n + 1) % len(with_answers)]
+            if other != q:
+                cases.append(("other_reference", q, refs[other][0][0]))
+        if not cases:
+            continue
+        out[build] = {}
+        for v in versions:
+            prompts = [judge_prompt(task.question_rows[q]["text"], cand, *refs[q], version=v)
+                       for _, q, cand in cases]
+            ok = j.p_yes(prompts, version=v) >= 0.5
+            by = {kind: np.array([o for (k, _, _), o in zip(cases, ok) if k == kind], dtype=bool)
+                  for kind in ("yes", "no", "reference", "other_reference")}
+            r: dict = {"yes_no_questions": int(len(by["yes"]))}
+            if len(by["yes"]):
+                r.update(exactly_one=float(np.mean(by["yes"] != by["no"])),
+                         both_judged_correct=float(np.mean(by["yes"] & by["no"])),
+                         yes_judged_correct=float(by["yes"].mean()),
+                         no_judged_correct=float(by["no"].mean()))
+            if len(by["reference"]):
+                r.update(reference_judged_correct=float(by["reference"].mean()),
+                         other_reference_judged_correct=float(by["other_reference"].mean())
+                         if len(by["other_reference"]) else None)
+            out[build][v] = r
+            print(f"  judge check {build} {v}: {r}", flush=True)
+    return out
+
+
 def judge(ctx: dict, cfg: dict, out_dir: Path, device: str) -> None:
     from lsr.rag.judge import judge_prompt, load_judge
 
+    version = judge_version(cfg)
     answers = read_jsonl(out_dir / "answers.jsonl")
-    path = out_dir / "grades.jsonl"
+    path = graded_path(out_dir, version)
     done = {r["key"] for r in read_jsonl(path)} if path.exists() else set()
     todo, prompts = [], []
     for a in answers:
@@ -250,22 +344,29 @@ def judge(ctx: dict, cfg: dict, out_dir: Path, device: str) -> None:
             continue
         todo.append(a["key"])
         prompts.append(judge_prompt(task.question_rows[a["query_id"]]["text"], a["answer"],
-                                    refs, evidence))
-    print(f"[judge] {len(todo)} answers to grade")
-    if not todo:
+                                    refs, evidence, version=version))
+    print(f"[judge] prompt {version}: {len(todo)} answers to grade -> {path.name}")
+    check_path = graded_path(out_dir, version, "judge_check").with_suffix(".json")
+    if not todo and check_path.exists():
         return
     j = load_judge(cfg["rag"]["judge"], device)
     t0 = time.perf_counter()
     step = 256
     for a in range(0, len(todo), step):
-        p = j.p_yes(prompts[a:a + step])
+        p = j.p_yes(prompts[a:a + step], version=version)
         for key, v in zip(todo[a:a + step], p):
             append_jsonl(path, {"key": key, "p_yes": round(float(v), 4), "correct": bool(v >= 0.5),
-                                "by": j.name})
+                                "by": j.name, "prompt": version})
         print(f"  {min(a + step, len(todo))}/{len(todo)}", flush=True)
-    obs.current().step("judge", j.name, f"{len(todo)} answers vs references",
-                       f"{len(todo)} verdicts", op="P(yes) of the first reply token >= 0.5",
+    obs.current().step("judge", j.name, f"{len(todo)} answers vs references (prompt {version})",
+                       f"{len(todo)} verdicts", op="P(correct) of the first reply token >= 0.5",
                        seconds=time.perf_counter() - t0)
+    versions = sorted({"v1", version})
+    checks = judge_checks(ctx, answers, j, versions)
+    check_path.write_text(json.dumps(checks, indent=2))
+    obs.current().step("judge", "checks", f"yes/no pairs and reference candidates, prompts "
+                       f"{'+'.join(versions)}", f"{check_path.name}",
+                       op="grade synthetic candidates")
     del j
     free_gpu()
 
@@ -277,10 +378,10 @@ def kappa(a: np.ndarray, b: np.ndarray) -> float:
     return (po - pe) / (1 - pe) if pe < 1 else 1.0
 
 
-def summarise(ctx: dict, out_dir: Path) -> list[dict]:
+def summarise(ctx: dict, out_dir: Path, version: str = "v1") -> list[dict]:
     answers = {r["key"]: r for r in read_jsonl(out_dir / "answers.jsonl")}
-    grades = {r["key"]: r for r in read_jsonl(out_dir / "grades.jsonl")} \
-        if (out_dir / "grades.jsonl").exists() else {}
+    gpath = graded_path(out_dir, version)
+    grades = {r["key"]: r for r in read_jsonl(gpath)} if gpath.exists() else {}
     groups: dict[tuple, list[dict]] = {}
     for key, a in answers.items():
         groups.setdefault((a["build"], a["haystack"], a["condition"], a["arm"]), []).append(a)
@@ -314,13 +415,14 @@ def summarise(ctx: dict, out_dir: Path) -> list[dict]:
         b = np.concatenate([p[1] for p in parts])
         judge_check[build] = {"n": int(len(a)), "agreement_with_F1>=0.5": float(np.mean(a == b)),
                               "kappa": kappa(a, b)}
-    (out_dir / "summary.json").write_text(json.dumps({"rows": rows, "judge_vs_f1": judge_check},
-                                                     indent=2))
+    stem = graded_path(out_dir, version, "summary").stem
+    (out_dir / f"{stem}.json").write_text(json.dumps(
+        {"rows": rows, "judge_vs_f1": judge_check, "judge_prompt": version}, indent=2))
     cols = ["build", "haystack", "condition", "arm", "n", "n_graded", "accuracy", "EM", "F1",
             "hit_rate", "accuracy_given_hit", "accuracy_given_miss", "audio_s_mean"]
     fmt = lambda v: f"{v:.4f}" if isinstance(v, float) else ("" if v is None else str(v))  # noqa: E731
     lines = ["\t".join(cols)] + ["\t".join(fmt(r.get(c)) for c in cols) for r in rows]
-    (out_dir / "summary.tsv").write_text("\n".join(lines) + "\n")
+    (out_dir / f"{stem}.tsv").write_text("\n".join(lines) + "\n")
     for r in rows:
         print(f"  {r['build']:18s} {r['haystack']:6s} {r['condition']:12s} {r['arm']:12s} "
               f"acc {fmt(r['accuracy']):6s} n {r['n_graded']}"
@@ -332,14 +434,21 @@ def summarise(ctx: dict, out_dir: Path) -> list[dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--config", type=Path,
+                        help="required for a new run; --resume reads the saved one")
     parser.add_argument("--retrieval", help="stamp of the run_longaudio run (default: newest)")
     parser.add_argument("--resume", type=Path, help="an existing runs/<stamp>_rag directory")
     parser.add_argument("--stage", choices=["generate", "judge", "all"], default="all")
     parser.add_argument("--questions", type=int, help="override rag.questions_per_build")
     parser.add_argument("--device", help="cuda / mps / cpu (default: the best available)")
+    parser.add_argument("--judge-prompt", choices=["v1", "v2"],
+                        help="judge prompt version (default: the config's; v1 if unset). "
+                        "With --resume and --stage judge, regrades the saved answers into "
+                        "grades_<version>.jsonl")
     args = parser.parse_args()
-    cfg = load_config(args.config)
+    if not args.config and not args.resume:
+        parser.error("--config is required unless --resume is given")
+    cfg = load_config(args.config) if args.config else None
     if args.resume:
         out_dir = args.resume
         saved = json.loads((out_dir / "rag_config.json").read_text())
@@ -353,6 +462,8 @@ def main() -> None:
                                     n_documents=0)
         (out_dir / "rag_config.json").write_text(json.dumps(
             {"retrieval": stamp, "config": cfg, "provenance": asdict(manifest)}, indent=2))
+    if args.judge_prompt:
+        cfg["rag"]["judge"] = {**cfg["rag"].get("judge", {}), "prompt": args.judge_prompt}
     n = args.questions or cfg["rag"].get("questions_per_build", 300)
     trace = obs.start("run_rag")
     print(f"retrieval run {stamp} -> {out_dir}")
@@ -365,9 +476,9 @@ def main() -> None:
         generate(items, ctx, cfg, out_dir, device)
     if args.stage in ("judge", "all"):
         judge(ctx, cfg, out_dir, device)
-        summarise(ctx, out_dir)
+        summarise(ctx, out_dir, judge_version(cfg))
     trace.write(out_dir, stem=f"pipeline_{time.strftime('%Y%m%d-%H%M%S')}")
-    print(f"\nsummary: {out_dir / 'summary.tsv'}")
+    print(f"\nsummary: {graded_path(out_dir, judge_version(cfg), 'summary').with_suffix('.tsv')}")
 
 
 if __name__ == "__main__":

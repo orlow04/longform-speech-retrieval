@@ -524,6 +524,68 @@ throughout. CLASP is left out of the arms (~6 h of features for an encoder
 already at the floor). Adding it to `arms` later costs only its own
 extraction.
 
+**Result (box run 2026-12-01; details in [STAGE2.md](STAGE2.md)): the rule
+fires for both assembled builds.**
+
+- **Native audio separates the encoders; assembled audio doesn't.** On CORAAL
+  at 30 min, LCO leads SENSE by 16 and Ovis by 15 points of Hits@1, and beats
+  the Whisper cascade. SENSE and Ovis fall below the cascade. On Spoken-SQuAD,
+  all three encoders are within 1–2 points of each other and of the cascade.
+- **The gaps survive generation.** LCO's end-to-end lead is +7 and +9 points on
+  CORAAL, while the assembled builds keep their retrievers within 1–4 points.
+- **Spoken-SQuAD leaks:** 24% of questions are answered closed book.
+- **SPIRAL is too easy:** its length effect is 5–14× smaller than CORAAL's, and
+  84% of its errors are generation errors, against 63% on CORAAL.
+- **At 30 min or less, long context beats retrieval for accuracy.** Voxtral
+  given the whole haystack matches or beats RAG, so retrieval is needed only
+  past the generator's 40 min.
+- **Open: style or nativeness?** The run can't yet separate CORAAL's speech
+  style from its being native. Next: CORAAL haystacks with distractors from
+  other CORAAL interviews.
+- **The judge fails on yes/no questions** (11% of CORAAL); without them, every
+  conclusion holds.
+
+### Stage 2b: the three controls stage 2 left open (set 2026-12-03)
+
+One box run, `bash scripts/run_stage2b_4090.sh` (`configs/stage2b_4090.yaml`).
+It reuses every stage-2 cache (window and question embeddings, ASR). No audio is
+embedded again.
+
+1. **Native or style?** Build `coraal_cross` keeps CORAAL's speech but gives it
+   the structure of a joined dataset. Each question's haystack is a 90 s block of
+   its own recording (5 windows, holding the gold), plus 90 s blocks from *other*
+   speakers' interviews, in random order. It has the same questions and the same
+   number of candidate windows as the native crop (19 at 5 min, 119 at 30 min).
+   Every encoder embeds windows one at a time, so retrieval reuses the native
+   vectors exactly. A real joined file would also have the few windows that
+   straddle two blocks; these haystacks don't. Generation uses the same 300
+   questions as stage 2's CORAAL sample. `full_audio` hears the blocks joined into
+   one clip (19 or 119 windows, i.e. 6 or 36 min).
+   - **Reading.** If `coraal_cross` behaves like native CORAAL (encoders spread,
+     steep length effect), speech style is what separates the encoders, and a
+     joined dataset of spontaneous speech could serve. If it behaves like SPIRAL
+     (encoders bunched, flat length effect), what matters is that the filler
+     comes from the same conversation, so the benchmark needs native recordings.
+2. **Model size?** Arms `<embedder>_text_clean` and `_text_asr` run each
+   embedder's own text side over the window transcripts (gold, or Whisper), with
+   the same question vectors as its audio arm. Audio vs. transcript is then
+   compared with the model held fixed: LCO on audio vs. LCO on text, and SENSE vs.
+   bge-m3, its teacher.
+3. **Judge v2.** The verdict becomes "correct"/"incorrect", which are single
+   tokens in Qwen2.5. The candidate is quoted, and on a yes/no question it must
+   take the reference's side. Stage 2's answers are regraded into
+   `grades_v2.jsonl`, next to the originals. Label-free checks, run for v1 and
+   v2:
+   - each yes/no question graded with both "Yes" and "No" (at most one can be
+     right);
+   - the dataset's own answer as the candidate (should pass);
+   - another question's answer as the candidate (should fail).
+
+Deferred: generation on whole recordings past Voxtral's 40 min with retrieval
+only. It would mostly repeat the retrieval hit rates. The informative version
+compares RAG with a long-context strategy that fits the window (truncation, or
+chunked reading), which belongs to the Notion card on long-audio speech LLMs.
+
 ## 3. Degradations
 
 Port ParaSpeechRAG's axes into `lsr.perturb`, keeping its pinned parameters

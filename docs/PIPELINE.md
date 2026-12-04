@@ -39,6 +39,21 @@ raises an error instead of being cut. LCO's prompt is published ("Summarize the
 above audio in one word:"). Ovis's is not, so its format is chosen on
 LibriSpeech dev-clean (`scripts/check_embedders.py`).
 
+## Stage 2b additions
+
+- **Assembled CORAAL** (`filler: other`): a haystack of 19 or 119 windows,
+  made of a 90 s gold block from the question's recording plus 90 s blocks from
+  other speakers' interviews. No new embeddings: the windows are the same ones,
+  regrouped. For `full_audio`, the blocks are joined into one clip.
+- **Text side of each embedder** (`<embedder>_text_clean|asr`): the window's
+  gold or Whisper transcript goes through the embedder's own text tower,
+  document side, with no query instruction. For SENSE that tower is bge-m3; for
+  LCO and Ovis it is the same Qwen-Omni LLM with its text prompt. The question
+  vectors are the audio arm's, so only the document modality changes.
+- **Judge v2**: P("correct") against P("incorrect") for the first reply token,
+  instead of yes/no. Its grades go to `grades_v2.jsonl`, and label-free checks
+  to `judge_check_v2.json`.
+
 ## Stage 1, the pilot: how a long document becomes a score
 
 ![Mean pooling versus max-sim](pipeline_pooling.svg)
@@ -53,8 +68,8 @@ Results: [PILOT.md](PILOT.md), "Max-sim versus mean pooling".
 |---|---|---|---|---|
 | SENSE audio tower | LIA-AvignonUniversity/SENSE @7ea6b612 | 580 M | 4090, fp32 | stage 2 retrieval |
 | SENSE text tower | BAAI/bge-m3 (dense) | 568 M | 4090 | stage 2 retrieval |
-| LCO embedder | LCO-Embedding/LCO-Embedding-Omni-3B @73434565 | 4.70 B (incl. an unused vision tower) | 4090, bf16 | stage 2 retrieval |
-| Ovis embedder | ATH-MaaS/Ovis-Omni-Embedding-3B @9726d1ad, thinker only | ≈ 4.7 B | 4090, bf16 | stage 2 retrieval |
+| LCO embedder | LCO-Embedding/LCO-Embedding-Omni-3B @73434565 | 4.39 B (measured; incl. an unused vision tower) | 4090, bf16 | stage 2 retrieval |
+| Ovis embedder | ATH-MaaS/Ovis-Omni-Embedding-3B @9726d1ad, thinker only | 4.39 B (measured) | 4090, bf16 | stage 2 retrieval |
 | CLASP audio | HuBERT-large + EfficientNet-B7 + fusion MLP (official, sha256 9ad6954a…) | 316 M + 66 M + 6.3 M | 4090 | pilot; stage 2 if enabled |
 | CLASP text | sentence-transformers/LaBSE | 471 M | 4090 | pilot |
 | ASR | openai/whisper-large-v3-turbo | 809 M | 4090, fp16 | cascade arms; SPIRAL key-sentence timing |

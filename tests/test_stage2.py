@@ -240,9 +240,10 @@ def test_configs_name_only_known_arms():
     import yaml
 
     builtin = {"random", "cue_only", "bm25_clean", "dense_clean", "bm25_asr", "dense_asr"}
-    for name in ("stage2.yaml", "stage2_4090.yaml"):
+    for name in ("stage2.yaml", "stage2_4090.yaml", "stage2b_4090.yaml"):
         cfg = yaml.safe_load((Path(__file__).parents[1] / "configs" / name).read_text())
-        assert set(cfg["arms"]) <= builtin | set(cfg["embedders"]), name
+        text_side = {f"{e}_text_{k}" for e in cfg["embedders"] for k in ("clean", "asr")}
+        assert set(cfg["arms"]) <= builtin | set(cfg["embedders"]) | text_side, name
         rag = cfg["rag"]
         assert set(rag["rag_arms"]) | set(rag["text_arms"]) <= set(cfg["arms"]), name
         json.dumps(cfg)  # plain data only
@@ -276,3 +277,87 @@ def test_trace_records_frozen_models_and_shapes(tmp_path):
     data = json.loads((tmp_path / "pipeline.json").read_text())
     assert data["all_frozen"] and "| toy | toy/linear |" in md.read_text()
     assert obs.current() is trace
+
+
+# --- stage 2b: assembled control, modality control, judge v2 ---------------------------
+
+
+def _multi_build(tmp: Path, recordings: dict[str, float], questions: list[dict]) -> Path:
+    write_wav(tmp / "a.wav", np.zeros(100, dtype=np.float32), 1000)
+    write_jsonl(tmp / "recordings.jsonl", [{"recording_id": r, "audio": "a.wav",
+                                            "duration_s": d, "kind": "native"}
+                                           for r, d in recordings.items()])
+    write_jsonl(tmp / "questions.jsonl", questions)
+    return tmp
+
+
+def test_cross_haystack_keeps_native_counts_and_fills_from_other_speakers(tmp_path):
+    from lsr.longaudio.haystack import build_cross_haystacks, speaker_of
+
+    recs = {"X_se0_ag1_f_01_1": 900, "X_se0_ag1_f_01_2": 900,  # one speaker, two parts
+            "X_se0_ag1_m_02_1": 900, "X_se0_ag1_m_03_1": 600, "X_se0_ag1_f_04_1": 120}
+    _multi_build(tmp_path, recs, [
+        {"query_id": "q", "recording_id": "X_se0_ag1_f_01_1", "text": "x",
+         "gold_start_s": 400, "gold_end_s": 410},
+        {"query_id": "short", "recording_id": "X_se0_ag1_f_04_1", "text": "y",
+         "gold_start_s": 40, "gold_end_s": 50}])
+    task = LongAudioTask(tmp_path, FixedWindowSegmenter(30, 15), min_overlap_s=2)
+    docs = list(task.documents())
+    dids = [d.id for d in docs]
+    native = build_haystacks(task, dids, 300, seed=0, hop=15)
+    cross = build_cross_haystacks(task, dids, 300, seed=0, hop=15)
+    assert set(cross.cols) == set(native.cols) == {"q"}  # 'short' has no 300 s crop
+    assert len(cross.cols["q"]) == len(native.cols["q"]) == 19 and cross.filler == "other"
+    cols = cross.cols["q"].tolist()
+    assert len(set(cols)) == len(cols)
+    own = [j for j in cols if task.document_group[dids[j]] == "X_se0_ag1_f_01_1"]
+    b0, b1 = cross.crop["q"]
+    assert len(own) >= 5 and all(b0 <= docs[j].start_s and docs[j].end_s <= b1 for j in own)
+    assert task.qrels()["q"] & {dids[j] for j in own}
+    others = {task.document_group[dids[j]] for j in cols} - {"X_se0_ag1_f_01_1"}
+    assert others and all(speaker_of(r) != "X_se0_ag1_f_01" for r in others)
+    # the pieces are the haystack in playback order, window for window
+    unrolled = [j for r, s, e in cross.pieces["q"] for j, d in enumerate(docs)
+                if task.document_group[d.id] == r and s <= d.start_s and d.end_s <= e]
+    assert unrolled == cols
+    again = build_cross_haystacks(task, dids, 300, seed=0, hop=15)
+    assert again.pieces == cross.pieces
+    scores = np.zeros((1, len(dids)))
+    scores[0, own[0]] = 1.0
+    kept, ranks, _ = rank_in_haystacks(scores, ["q"], dids, task.qrels(), cross)
+    assert kept == ["q"] and ranks[0] >= 1
+
+
+def test_merge_pieces_follows_the_joined_order():
+    from lsr.rag.scoring import merge_pieces
+
+    pieces = [("b", 100, 190), ("a", 30, 120), ("c", 0, 90)]
+    got = merge_pieces([("c", 0, 30), ("a", 45, 75), ("a", 30, 60)], pieces)
+    assert got == [("a", 30, 75), ("c", 0, 30)]
+    with pytest.raises(ValueError):
+        merge_pieces([("a", 0, 30)], pieces)
+
+
+def test_text_side_arms_parse_against_the_embedders():
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+    from run_longaudio import text_arm
+
+    emb = {"lco": {}, "sense": {}}
+    assert text_arm("lco_text_asr", emb) == ("lco", "asr")
+    assert text_arm("sense_text_clean", emb) == ("sense", "clean")
+    assert text_arm("ovis_text_asr", emb) is None and text_arm("dense_asr", emb) is None
+
+
+def test_judge_v2_does_not_vote_with_answer_words():
+    from lsr.rag.judge import VERDICTS
+
+    v1 = judge_prompt("Did she?", "No", evidence="She never did.")
+    v2 = judge_prompt("Did she?", "No", evidence="She never did.", version="v2")
+    assert v1.endswith("yes or no.") and v2.endswith("correct or incorrect.")
+    assert 'Candidate answer: "No"' in v2 and "same side" in v2
+    pos, neg = VERDICTS["v2"]
+    assert not {w.strip().lower() for w in pos + neg} & {"yes", "no"}
+    with pytest.raises(ValueError):
+        judge_prompt("q", "a", ["r"], version="v3")

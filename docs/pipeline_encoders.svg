@@ -14,7 +14,7 @@ text{fill:#0b0b0b;font:12px Inter,Helvetica,Arial,sans-serif}
       <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
      </defs>
      <text class="rt" x="16" y="24">SENSE · 580 M + 568 M</text>
-     <text class="rt" x="278" y="24">LCO and Ovis · 4.7 B each</text>
+     <text class="rt" x="278" y="24">LCO and Ovis · 4.4 B each</text>
      <text class="rt" x="540" y="24">CLASP · four frozen parts</text>
      <text class="rt" x="802" y="24">Cascade · 809 M + 109 M</text>
      <!-- SENSE -->

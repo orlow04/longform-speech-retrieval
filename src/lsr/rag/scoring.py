@@ -51,3 +51,20 @@ def merge_spans(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
         else:
             out.append([s, e])
     return [(s, e) for s, e in out]
+
+
+def merge_pieces(windows: list[tuple[str, float, float]],
+                 pieces: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
+    """Windows ``(recording, start, end)`` of an assembled haystack, merged where they touch
+    inside one piece, in the order a listener of the joined file would hear them."""
+    def where(w):
+        r, s, e = w
+        for i, (pr, ps, pe) in enumerate(pieces):
+            if pr == r and ps - 1e-6 <= s and e <= pe + 1e-6:
+                return i
+        raise ValueError(f"window {w} is in no piece of its haystack")
+
+    by_piece: dict[int, list[tuple[float, float]]] = {}
+    for w in windows:
+        by_piece.setdefault(where(w), []).append((w[1], w[2]))
+    return [(pieces[i][0], s, e) for i in sorted(by_piece) for s, e in merge_spans(by_piece[i])]

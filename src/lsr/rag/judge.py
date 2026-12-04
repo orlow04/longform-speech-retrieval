@@ -7,6 +7,13 @@ reading the question, the reference (answers, or the gold span's transcript),
 and the candidate. Its verdict is the probability mass on "yes" against "no"
 for the first reply token, so there is no parsing and no sampling. Where SQuAD
 F1 exists, the runner reports the judge's agreement with it.
+
+Prompt versions. ``v1`` asks "Is the candidate answer correct? ... yes or no".
+On yes/no questions it fails: the verdict words are the answer words, and on
+CORAAL a bare "no" was judged correct 40% of the time and a bare "yes" 64%,
+whatever the reference said (docs/STAGE2.md, "Judge check"). ``v2`` asks for
+"correct" or "incorrect", quotes the candidate, and says that on a yes/no
+question the candidate must take the reference's side.
 """
 
 from __future__ import annotations
@@ -17,9 +24,16 @@ JUDGE_REPO = "Qwen/Qwen2.5-7B-Instruct"
 
 _SYSTEM = "You grade answers to questions about recordings. You are strict and brief."
 
+# first-token verdict words per prompt version: (counts as correct, counts as incorrect)
+VERDICTS = {
+    "v1": (["yes", "Yes", " yes", " Yes", "YES"], ["no", "No", " no", " No", "NO"]),
+    "v2": (["correct", "Correct", " correct", " Correct"],
+           ["incorrect", "Incorrect", " incorrect", " Incorrect"]),
+}
+
 
 def judge_prompt(question: str, answer: str, references: list[str] | None = None,
-                 evidence: str | None = None) -> str:
+                 evidence: str | None = None, version: str = "v1") -> str:
     if references:
         ref = ("Reference answer: " + references[0] if len(references) == 1 else
                "Reference answers (any one is correct): " + " | ".join(references))
@@ -28,11 +42,22 @@ def judge_prompt(question: str, answer: str, references: list[str] | None = None
                f"\"\"\"\n{evidence}\n\"\"\"")
     else:
         raise ValueError("need references or evidence")
-    return (f"Question about a recording: {question}\n{ref}\nCandidate answer: {answer}\n\n"
-            "Is the candidate answer correct? It is correct if it gives the same answer as the "
-            "reference, even in other words or with extra correct detail. It is incorrect if it "
-            "is wrong, if it leaves out what the question asks for, or if it says it does not "
-            "know. Reply with one word: yes or no.")
+    if version == "v1":
+        return (f"Question about a recording: {question}\n{ref}\nCandidate answer: {answer}\n\n"
+                "Is the candidate answer correct? It is correct if it gives the same answer as "
+                "the reference, even in other words or with extra correct detail. It is "
+                "incorrect if it is wrong, if it leaves out what the question asks for, or if it "
+                "says it does not know. Reply with one word: yes or no.")
+    if version == "v2":
+        return (f"Question about a recording: {question}\n{ref}\n"
+                f"Candidate answer: \"{answer}\"\n\n"
+                "Grade the candidate answer. It is correct if it gives the same answer as the "
+                "reference, even in other words or with extra correct detail. It is incorrect if "
+                "it is wrong, if it leaves out what the question asks for, or if it says it does "
+                "not know. If the question asks for a yes or a no, the candidate is correct only "
+                "if it takes the same side as the reference. Reply with one word: correct or "
+                "incorrect.")
+    raise ValueError(f"unknown judge prompt version {version!r}; use one of {sorted(VERDICTS)}")
 
 
 class LocalJudge:
@@ -55,12 +80,14 @@ class LocalJudge:
 
         current().model("judge", freeze(self.model), model_id=model, revision=revision,
                         device=self.device,
-                        arch="instruction-tuned LLM; verdict = P(yes) vs P(no) of the first "
-                        "reply token, given question, reference, candidate")
-        self.yes = self._single_tokens(["yes", "Yes", " yes", " Yes", "YES"])
-        self.no = self._single_tokens(["no", "No", " no", " No", "NO"])
-        if not self.yes or not self.no:
-            raise ValueError(f"{model}: 'yes'/'no' are not single tokens")
+                        arch="instruction-tuned LLM; verdict = P(correct) vs P(incorrect) "
+                        "(prompt v2; v1: P(yes) vs P(no)) of the first reply token, given "
+                        "question, reference, candidate")
+        self.verdicts = {v: (self._single_tokens(pos), self._single_tokens(neg))
+                         for v, (pos, neg) in VERDICTS.items()}
+        for v, (pos, neg) in self.verdicts.items():
+            if not pos or not neg:
+                raise ValueError(f"{model}: prompt {v}'s verdict words are not single tokens")
 
     def _single_tokens(self, words: list[str]) -> list[int]:
         ids = set()
@@ -74,7 +101,9 @@ class LocalJudge:
         messages = [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt}]
         return self.tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
-    def p_yes(self, prompts: list[str]) -> np.ndarray:
+    def p_yes(self, prompts: list[str], version: str = "v1") -> np.ndarray:
+        """P(correct) against P(incorrect) for the first reply token, per prompt."""
+        pos, neg = self.verdicts[version]
         out = []
         for a in range(0, len(prompts), self.batch_size):
             batch = self.tok([self._chat(p) for p in prompts[a:a + self.batch_size]],
@@ -82,8 +111,8 @@ class LocalJudge:
             with self.torch.inference_mode():
                 logits = self.model(**batch, use_cache=False).logits[:, -1, :].float()
             lp = self.torch.log_softmax(logits, dim=-1)
-            yes = self.torch.logsumexp(lp[:, self.yes], dim=-1)
-            no = self.torch.logsumexp(lp[:, self.no], dim=-1)
+            yes = self.torch.logsumexp(lp[:, pos], dim=-1)
+            no = self.torch.logsumexp(lp[:, neg], dim=-1)
             out.append(self.torch.sigmoid(yes - no).cpu().numpy())
         return np.concatenate(out) if out else np.zeros(0)
 
