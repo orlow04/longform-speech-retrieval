@@ -539,11 +539,10 @@ fires for both assembled builds.**
 - **At 30 min or less, long context beats retrieval for accuracy.** Voxtral
   given the whole haystack matches or beats RAG, so retrieval is needed only
   past the generator's 40 min.
-- **Open: style or nativeness?** The run can't yet separate CORAAL's speech
-  style from its being native. Next: CORAAL haystacks with distractors from
-  other CORAAL interviews.
+- **Style or nativeness? Style** (stage 2b, below). CORAAL haystacks with
+  distractors from other CORAAL interviews behave like native CORAAL.
 - **The judge fails on yes/no questions** (11% of CORAAL); without them, every
-  conclusion holds.
+  conclusion holds. The v2 prompt tried in stage 2b didn't fix it.
 
 ### Stage 2b: the three controls stage 2 left open (set 2026-12-03)
 
@@ -580,6 +579,24 @@ embedded again.
      right);
    - the dataset's own answer as the candidate (should pass);
    - another question's answer as the candidate (should fail).
+
+**Result (box run 2026-12-03; [STAGE2.md](STAGE2.md), "Stage 2b").**
+
+- **Style, not nativeness.** Joined CORAAL ranks the retrievers as native
+  CORAAL does (τ_b 0.87), with the same encoder spread (LCO 16 points ahead)
+  and the same steep length effect. It is 3–6 points easier. End to end, the
+  decision rule's criterion 1 fires narrowly at 30 min (τ 0.55, from Ovis
+  alone); the other criteria don't. A new dataset needs spontaneous speech;
+  native recordings matter less.
+- **Model size, not modality.** With the model held fixed, audio doesn't beat
+  text: LCO on audio matches LCO on the gold transcript. SENSE and Ovis lose
+  16–19 points to their own text side on CORAAL, and almost nothing on TTS
+  speech. Stage 2's "LCO beats BGE on gold text" came from LCO's larger model.
+- **Judge v2 is worse.** It agrees with v1 where references are answers, but
+  against CORAAL's transcripts it fails correct short answers: accuracy drops
+  5 points, and 8 of the 9 flips checkable on the Mac were v2's mistakes. The
+  yes/no check barely moves. v1 stays. The fix that remains is reference
+  answers for CORAAL's 300 sampled questions.
 
 Deferred: generation on whole recordings past Voxtral's 40 min with retrieval
 only. It would mostly repeat the retrieval hit rates. The informative version

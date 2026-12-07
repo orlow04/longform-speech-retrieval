@@ -52,7 +52,9 @@ LibriSpeech dev-clean (`scripts/check_embedders.py`).
   vectors are the audio arm's, so only the document modality changes.
 - **Judge v2**: P("correct") against P("incorrect") for the first reply token,
   instead of yes/no. Its grades go to `grades_v2.jsonl`, and label-free checks
-  to `judge_check_v2.json`.
+  to `judge_check_v2.json`. Tried and not adopted: against CORAAL's transcripts
+  it fails correct short answers, so v1 stays the reported grader
+  ([STAGE2.md](STAGE2.md), "Grader v2").
 
 ## Stage 1, the pilot: how a long document becomes a score
 

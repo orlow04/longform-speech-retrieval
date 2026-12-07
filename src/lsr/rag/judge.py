@@ -9,11 +9,13 @@ for the first reply token, so there is no parsing and no sampling. Where SQuAD
 F1 exists, the runner reports the judge's agreement with it.
 
 Prompt versions. ``v1`` asks "Is the candidate answer correct? ... yes or no".
-On yes/no questions it fails: the verdict words are the answer words, and on
-CORAAL a bare "no" was judged correct 40% of the time and a bare "yes" 64%,
-whatever the reference said (docs/STAGE2.md, "Judge check"). ``v2`` asks for
-"correct" or "incorrect", quotes the candidate, and says that on a yes/no
-question the candidate must take the reference's side.
+It grades yes/no questions unreliably (docs/STAGE2.md, "Judge check"). ``v2``
+asks for "correct" or "incorrect", quotes the candidate, and says that on a
+yes/no question the candidate must take the reference's side. Tried in stage 2b
+and not adopted: it agrees with v1 where references are answers, but against a
+transcript (CORAAL) it fails correct short answers ("Marijuana" against "my M-O
+is smoking marijuana"), and the yes/no check barely moves (docs/STAGE2.md,
+"Grader v2"). ``v1`` is the default and the reported grader.
 """
 
 from __future__ import annotations
